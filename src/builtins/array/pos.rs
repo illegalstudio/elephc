@@ -12,8 +12,7 @@
 builtin! {
     contract: "pos",
     check: check,
-    semantics: crate::builtins::semantics::array_pointer_semantics(
-        crate::builtins::semantics::ArrayPointerOp::Current,
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::ArrayPtrValue,
     ),
 }

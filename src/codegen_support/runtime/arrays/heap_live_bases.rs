@@ -130,4 +130,5 @@ pub(crate) fn emit_reset(emitter: &mut Emitter) {
         emitter.instruction("b __rt_web_reset_live_base_loop");                 // clear the remaining used bitmap bytes
     }
     emitter.label("__rt_web_reset_live_base_done");
+    super::emit_cursor_reset(emitter);
 }

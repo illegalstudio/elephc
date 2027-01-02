@@ -773,3 +773,25 @@ return function_exists("prev");"#,
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// Verifies the buffers of an eval sort count against `memory_limit` and are released.
+#[test]
+fn execute_program_charges_sort_buffers_to_the_memory_limit() {
+    let program = parse_fragment(br#"$a = [3, 1, 2]; sort($a); return $a[0];"#)
+        .expect("parse eval fragment");
+    elephc_memory_contract::fake::reset();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    let live = elephc_memory_contract::fake::live();
+    assert_eq!(values.get(result), FakeValue::Int(1));
+    assert_eq!(live, 0);
+
+    elephc_memory_contract::fake::set_limit(16);
+    let mut scope = ElephcEvalScope::new();
+    let refused = execute_program(&program, &mut scope, &mut FakeOps::default());
+    let count = elephc_memory_contract::fake::refused();
+    elephc_memory_contract::fake::reset();
+    assert!(refused.is_err());
+    assert_eq!(count, 1);
+}

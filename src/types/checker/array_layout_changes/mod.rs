@@ -17,14 +17,16 @@
 //!   hash they receive becomes a list again. Their packed runtimes then apply.
 //! - The decision is recorded in `CheckResult::array_layout_change_sites`. Lowering converts
 //!   only at recorded calls, so the checked type and the runtime layout cannot disagree.
-//! - A call in an operand that may be skipped (`$c ? asort($a) : 0`) keeps the current layout.
+//! - A key sort in an operand that may be skipped (`$c ? asort($a) : 0`) promotes its receiver
+//!   before the outermost conditional expression, so both paths agree on the layout. A
+//!   renumbering mutator there keeps the current layout.
 //! - A call inside a `switch` arm keeps the current layout: each arm restores the storage the
 //!   earlier arms accumulated, and two arms that both changed it would leave the local boxed.
 //! - Every local that shares the receiver's cell is retyped, and only in straight-line code.
 //!   A receiver whose alias set is not known exactly, or whose storage other code reaches,
 //!   keeps its layout: a key-preserving sort then renumbers the list, as it always did.
-//! - Value sorts follow what the hash sort runtimes can compare: scalar, object, and boxed values
-//!   for `asort`/`arsort`, integer values for `natsort`/`natcasesort`, one-word values for
+//! - Value sorts follow what the hash sort runtimes can compare: scalar, object, array, and
+//!   boxed values for `asort`/`arsort`, integer values for `natsort`/`natcasesort`, one-word values for
 //!   `uasort`. Key sorts move any value with its key.
 
 mod alias_groups;
@@ -110,6 +112,28 @@ impl Checker {
         }
     }
 
+    /// Promotes the receivers of the key sorts that the expression `expr` may skip.
+    ///
+    /// Runs before any operand is checked. A list keyed `0..n-1` and the same hash are one PHP
+    /// value, so converting on the skipped path too is not observable.
+    pub(crate) fn promote_guarded_key_sorts(&mut self, expr: &Expr, env: &mut TypeEnv) {
+        let Some(calls) = self.key_sort_alias_sites.guarded_sorts(expr.span) else {
+            return;
+        };
+        for call in calls.to_vec() {
+            let ExprKind::FunctionCall { name, args } = &call.kind else {
+                continue;
+            };
+            let key = php_symbol_key(name.trim_start_matches('\\'));
+            if let Some((members, retyped)) = self.array_layout_change(&key, args, &call, env) {
+                for member in &members {
+                    env.insert(member.clone(), retyped.clone());
+                    self.record_local_storage_effect(member, &retyped);
+                }
+            }
+        }
+    }
+
     /// Returns the locals to retype and their new type, or `None` to keep the current layout.
     fn array_layout_change(
         &self,
@@ -118,9 +142,12 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Option<(Vec<String>, PhpType)> {
-        // Only a call that runs whenever its statement runs. In a `?:` or `&&` operand the
-        // checker's environment for the skipped path would disagree with lowering.
-        if !self.key_sort_alias_sites.runs_unconditionally(expr.span) {
+        // Only a call that runs whenever its statement runs, or one whose receiver the enclosing
+        // conditional expression promotes first. Otherwise the checker's environment for the
+        // skipped path would disagree with lowering.
+        if !self.key_sort_alias_sites.runs_unconditionally(expr.span)
+            && !self.key_sort_alias_sites.is_guarded(expr.span)
+        {
             return None;
         }
         if self.inside_switch_arm() {
@@ -129,15 +156,21 @@ impl Checker {
         let receiver = alias_scan::sort_receiver(args)?;
         let current = env.get(receiver)?;
         let retyped = if KEY_SORTS.contains(&key) {
-            let PhpType::Array(element) = current else {
-                return None;
-            };
-            if !packed_sort_promotes(key, args, element) {
-                return None;
-            }
-            PhpType::AssocArray {
-                key: Box::new(PhpType::Int),
-                value: element.clone(),
+            match current {
+                PhpType::Array(element) if packed_sort_promotes(key, args, element) => {
+                    PhpType::AssocArray {
+                        key: Box::new(PhpType::Int),
+                        value: element.clone(),
+                    }
+                }
+                // Assigning a list over a sorted name keeps the hash type here, while the
+                // value lowering holds is packed again. Recording the call lets it convert.
+                PhpType::AssocArray { key: hash_key, value }
+                    if **hash_key == PhpType::Int && packed_sort_promotes(key, args, value) =>
+                {
+                    current.clone()
+                }
+                _ => return None,
             }
         } else {
             let PhpType::AssocArray { key: hash_key, value } = current else {
@@ -209,7 +242,9 @@ fn packed_sort_promotes(key: &str, args: &[Expr], element: &PhpType) -> bool {
     match key {
         // Key sorts never compare values, so any element layout moves with its key.
         "uksort" | "krsort" => true,
-        "asort" | "arsort" => ordinary,
+        "asort" | "arsort" => {
+            ordinary || matches!(element, PhpType::Array(_) | PhpType::AssocArray { .. })
+        }
         "uasort" => matches!(
             element,
             PhpType::Int

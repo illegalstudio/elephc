@@ -537,7 +537,7 @@ fn lower_boxed_nested_update_from_parent(
                 Op::Borrow.default_effects(), Some(span));
             ctx.builder.set_value_ownership(borrowed.value, crate::ir::Ownership::Borrowed);
             let captured = crate::ir_lower::ownership::copy_assignment_value(ctx, borrowed, Some(span));
-            ctx.store_call_argument_local(name, captured, current_ty.clone(), Some(span));
+            ctx.store_local(name, captured, current_ty.clone(), Some(span));
         }
     }
     let temp = ctx.declare_synthetic_php_local(current_ty.clone());
@@ -582,7 +582,7 @@ fn lower_boxed_nested_update_from_parent(
             // Expression prefix forms yield this captured new value, not another traversal.
             let captured = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
             let ty = ctx.builder.value_php_type(captured.value);
-            ctx.store_call_argument_local(name, captured, ty, Some(span));
+            ctx.store_local(name, captured, ty, Some(span));
         }
     }
     if ctx.value_is_owning_temporary(value) {
@@ -649,7 +649,7 @@ fn lower_static_update_parent(
         ctx.builder.position_at_end(object_block);
         let parent = retain_static_update_parent(ctx, probe, span);
         let ty = ctx.builder.value_php_type(parent.value);
-        ctx.store_call_argument_local(&selected, parent, ty, Some(span));
+        ctx.store_local(&selected, parent, ty, Some(span));
         branch_to(ctx, merge);
         branch_slots = Some(ctx.initialized_slots_snapshot());
     }
@@ -662,7 +662,7 @@ fn lower_static_update_parent(
         let parent = lower_static_update_array_parent(ctx, pinned, read_array, write_key, read, span);
         let parent = retain_static_update_parent(ctx, parent, span);
         let ty = ctx.builder.value_php_type(parent.value);
-        ctx.store_call_argument_local(&selected, parent, ty, Some(span));
+        ctx.store_local(&selected, parent, ty, Some(span));
         branch_to(ctx, merge);
         let array_slots = ctx.initialized_slots_snapshot();
         branch_slots = Some(match branch_slots {

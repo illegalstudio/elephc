@@ -1,11 +1,11 @@
 //! Purpose:
 //! Emits `__rt_merge_sort`, the one stable `O(n log n)` slot permuter behind `sort()`,
-//! `rsort()` and `usort()` for indexed arrays whose payload slots are 8 or 16 bytes wide.
+//! `rsort()` for indexed arrays whose payload slots are 8 or 16 bytes wide.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` through `arrays::emit_merge_sort`.
-//! - The `__rt_sort_int`, `__rt_rsort_int`, `__rt_sort_str`, `__rt_rsort_str`, `__rt_usort`
-//!   and `__rt_usort_str` entry stubs, which only choose a comparison thunk and tail-call here.
+//! - The `__rt_sort_int`, `__rt_rsort_int`, `__rt_sort_str` and `__rt_rsort_str` entry stubs,
+//!   which only choose a comparison thunk and tail-call here. `usort()` uses `__rt_usort_zend`.
 //!
 //! Key details:
 //! - Contract: `__rt_merge_sort(base, nbytes, esize, thunk, userfn, env)`, with `base` the first
@@ -17,12 +17,10 @@
 //!   A merge only moves the right slot ahead when the thunk reports `> 0`, which makes every
 //!   sort stable like PHP 8's, and `<= 0` for equal elements keeps their original order.
 //! - The array is only read until the last step: the merge passes ping-pong between two
-//!   scratch buffers, and the sorted result is copied back in one non-calling loop. A user
-//!   comparator that throws therefore leaves the array holding every element exactly once, in
-//!   its original order, as in PHP, and a comparator that answers inconsistently can only
-//!   produce some permutation of the slots, never a duplicated, lost or out-of-bounds one.
-//!   The scratch allocation is `malloc`ed outside the PHP heap and is lost when a comparator
-//!   throws through this frame.
+//!   scratch buffers, and the sorted result is copied back in one non-calling loop. A
+//!   comparison that answers inconsistently can only produce some permutation of the slots,
+//!   never a duplicated, lost or out-of-bounds one. The scratch allocation is `malloc`ed
+//!   outside the PHP heap and is lost when a comparison throws through this frame.
 //! - Slots are copied as plain words, so string payload ownership stays with the array and no
 //!   refcount traffic happens. Every piece of loop state lives in the frame because the thunk
 //!   is free to clobber all caller-saved registers.
@@ -294,7 +292,12 @@ mod tests {
                 .lines()
                 .filter(|line| matches!(line.trim(), "b __rt_merge_sort" | "jmp __rt_merge_sort"))
                 .count();
-            assert_eq!(tail_calls, 6, "{name}: one tail-call per entry stub");
+            assert_eq!(tail_calls, 4, "{name}: one tail-call per native entry stub");
+            let user_tail_calls = stubs
+                .lines()
+                .filter(|line| matches!(line.trim(), "b __rt_usort_zend" | "jmp __rt_usort_zend"))
+                .count();
+            assert_eq!(user_tail_calls, 2, "{name}: both user stubs sort on zend_sort's schedule");
         }
     }
 }

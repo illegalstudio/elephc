@@ -64,6 +64,9 @@ pub(crate) struct Usage {
     pub(crate) constants: HashSet<String>,
     /// Every string literal in the subtree, normalized. The fallback root set.
     pub(crate) literals: HashSet<String>,
+    /// The literals the program spells outside the source of a literal `eval`, for a
+    /// declaration that only compiled code can reach.
+    pub(crate) host_literals: HashSet<String>,
     /// PHP variable names written exactly as they appear (`$_SERVER` → `_SERVER`),
     /// case-sensitively, since PHP variables are. Only names the source SPELLS land
     /// here: a `$$computed` access does not, which is what keeps a consumer honest
@@ -536,6 +539,15 @@ fn scan_literal_eval_fragment(source: Option<&Expr>, usage: &mut Usage) -> bool 
     usage.dynamic_function_call |= dynamic_call_before;
     usage.constructs_dynamic_class |= dynamic_class_before;
     true
+}
+
+/// Records one string literal, and whether compiled code itself spells it.
+fn record_literal(usage: &mut Usage, text: &str) {
+    let key = php_symbol_key(text);
+    if !usage.scanning_eval_fragment {
+        usage.host_literals.insert(key.clone());
+    }
+    usage.literals.insert(key);
 }
 
 /// Folds a concatenation tree whose leaves are all string literals.
@@ -1304,7 +1316,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             // folded spelling too (`call_user_func("array" . "_rand", ...)`).
             if *op == BinOp::Concat {
                 if let Some(folded) = folded_concat_literal(expr) {
-                    usage.literals.insert(php_symbol_key(folded.trim_start_matches('\\')));
+                    record_literal(usage, folded.trim_start_matches('\\'));
                 }
             }
         }
@@ -1571,7 +1583,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         }
         ExprKind::StringLiteral(text) => {
             if let Some(text) = crate::names::literal_symbol_name(text) {
-                usage.literals.insert(php_symbol_key(text.trim_start_matches('\\')));
+                record_literal(usage, text.trim_start_matches('\\'));
             }
         }
         ExprKind::ClassConstant { receiver, .. }

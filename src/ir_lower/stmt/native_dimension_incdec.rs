@@ -137,7 +137,7 @@ fn store_parent(ctx: &mut LoweringContext<'_, '_>, name: &str, value: LoweredVal
         else { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) };
     let value = if ctx.value_is_owning_temporary(value) { value }
         else { crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(ctx, value, Some(span)) };
-    ctx.store_call_argument_local(name, value, PhpType::Mixed, Some(span));
+    ctx.store_local(name, value, PhpType::Mixed, Some(span));
 }
 
 /// Owns the native receiver independently before a key can replace its original storage.

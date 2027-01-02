@@ -8,6 +8,7 @@
 //! Key details:
 //! - The helper stores one 8-byte payload slot and returns the possibly reallocated array pointer.
 
+use super::cursor_links::emit_branch_if_cursor_links;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -32,6 +33,7 @@ pub fn emit_array_set_int(emitter: &mut Emitter) {
     emitter.instruction("ldr w9, [x0, #-12]");                                  // load the current array refcount from the uniform heap header
     emitter.instruction("cmp w9, #1");                                          // can this owner mutate the current payload without a COW split?
     emitter.instruction("b.hi __rt_array_set_int_slow");                        // shared arrays still need the cloning path below
+    emit_branch_if_cursor_links(emitter, "x9", "__rt_array_set_int_slow");
     emitter.instruction("ldr x9, [x0]");                                        // load the current logical length for the overwrite bounds check
     emitter.instruction("cmp x1, x9");                                          // is the requested offset already materialized?
     emitter.instruction("b.hs __rt_array_set_int_slow");                        // first writes and extensions still need shape or growth handling
@@ -108,6 +110,7 @@ fn emit_array_set_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10d, DWORD PTR [rdi - 12]");                      // load the current indexed-array refcount from the uniform heap header
     emitter.instruction("cmp r10d, 1");                                         // can this owner mutate the current payload without a COW split?
     emitter.instruction("ja __rt_array_set_int_slow");                          // shared arrays still need the cloning path below
+    emit_branch_if_cursor_links(emitter, "r10", "__rt_array_set_int_slow");
     emitter.instruction("cmp rsi, QWORD PTR [rdi]");                            // is the requested offset already materialized?
     emitter.instruction("jae __rt_array_set_int_slow");                         // first writes and extensions still need shape or growth handling
     emitter.instruction("mov QWORD PTR [rdi + 24 + rsi * 8], rdx");             // overwrite the existing unique scalar slot directly

@@ -225,6 +225,14 @@ fn quiet_child(
 /// Distinguishes native writable storage, ordinary copies, and unsupported reference getters.
 enum OverloadedAttachment { Spl, Copy, Reference }
 
+/// Returns true when `object`'s offsets are the attached storage of a native `ArrayObject`
+/// or `ArrayIterator`.
+pub(in crate::interpreter) fn attaches_spl_storage(
+    object: RuntimeCellHandle, context: &ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    Ok(matches!(overloaded_attachment(object, context, values)?, OverloadedAttachment::Spl))
+}
+
 /// Resolves inherited eval methods before consulting the first native ancestor's metadata.
 fn overloaded_attachment(
     object: RuntimeCellHandle, context: &ElephcEvalContext, values: &mut impl RuntimeValueOps,

@@ -259,7 +259,7 @@ pub(super) fn finish_parent_fetch(
 ) -> LoweredValue {
     let selected = ctx.declare_owned_hidden_temp(PhpType::Mixed);
     let slot = ctx.local_slots[&selected];
-    ctx.store_call_argument_local(&selected, child, PhpType::Mixed, Some(span));
+    ctx.store_local(&selected, child, PhpType::Mixed, Some(span));
     // Publish the child before a retired input can throw, keeping every older owner reachable.
     if let Some(owner) = key_owner { pop_owner(ctx, owner, span); }
     push_owner(ctx, slot, span);

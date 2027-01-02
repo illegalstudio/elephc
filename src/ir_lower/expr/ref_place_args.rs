@@ -41,6 +41,7 @@ use crate::types::{FunctionSig, PhpType};
 
 mod key_sort;
 mod array_push;
+mod element_guard;
 mod live_property;
 
 pub(super) use live_property::lower_unshift_property_reference;
@@ -65,6 +66,18 @@ struct RefPlacePlan {
     place_label: String,
     /// Pre-call snapshot taken at the argument's source position, for typed property places.
     snapshot: Option<String>,
+    /// Set when a pointer move may reach its element through an object.
+    overloaded: Option<OverloadedCopy>,
+}
+
+/// The hidden locals of a pointer move that may act on a copy PHP never writes back.
+struct OverloadedCopy {
+    /// False for a temporary, which has no place a write-back could be lowered for.
+    writable: bool,
+    /// True at run time when the element was read through an object.
+    flag: String,
+    /// A second owner of the copy while it moves, or null when the place is written back.
+    hold: String,
 }
 
 /// One rewritten call: arguments that now name hidden locals plus the write-back plans.
@@ -293,6 +306,7 @@ fn rewrite_property_ref_args(
             temp_type: value_type,
             promoted,
             snapshot: Some(snapshot),
+            overloaded: None,
         });
     }
     if plans.is_empty() {
@@ -437,6 +451,407 @@ fn property_place_label(ctx: &LoweringContext<'_, '_>, place: &Expr) -> String {
         }
         _ => format!("${}", "value"),
     }
+}
+
+/// Whether `place` is an element of a value no variable or property holds, such as a call result.
+fn is_temporary_element(place: &Expr) -> bool {
+    let mut current = place;
+    while let ExprKind::ArrayAccess { array, .. } = &current.kind {
+        current = array;
+    }
+    !matches!(
+        current.kind,
+        ExprKind::Variable(_)
+            | ExprKind::This
+            | ExprKind::PropertyAccess { .. }
+            | ExprKind::DynamicPropertyAccess { .. }
+            | ExprKind::StaticPropertyAccess { .. }
+    )
+}
+
+/// Returns whether a builtin moves its array argument's internal pointer.
+fn moves_array_pointer(name: &str) -> bool {
+    let name = name.trim_start_matches('\\').to_ascii_lowercase();
+    matches!(name.as_str(), "next" | "prev" | "reset" | "end")
+}
+
+/// Whether `place` is an element a pointer move can reach: anything but a string offset. One
+/// read through an object's offsets is a copy, which `flag_overloaded_element` records.
+fn is_array_element_place(ctx: &LoweringContext<'_, '_>, place: &Expr) -> bool {
+    let ExprKind::ArrayAccess { array, .. } = &place.kind else {
+        return false;
+    };
+    !matches!(
+        static_place_type(ctx, array).map(|ty| ty.codegen_repr()),
+        Some(PhpType::Str)
+    ) && (!matches!(array.kind, ExprKind::ArrayAccess { .. }) || is_array_element_place(ctx, array))
+}
+
+/// Separates every container on the way to an element whose array pointer is about to move.
+///
+/// PHP separates the whole path before the move. Writing the element back over itself does
+/// that at any depth, and once the hidden hold is released the element has one owner per
+/// container that holds it, so an array nothing else shares keeps its pointer.
+fn separate_element_holders(
+    ctx: &mut LoweringContext<'_, '_>,
+    place: &Expr,
+    span: crate::span::Span,
+) {
+    let held = lower_expr(ctx, place);
+    let held_type = normalize_value_php_type(ctx.builder.value_php_type(held.value));
+    let temp = ctx.declare_synthetic_php_local(held_type.clone());
+    ctx.store_local(&temp, held, held_type.clone(), Some(span));
+    let restored = Expr::new(ExprKind::Variable(temp.clone()), span);
+    lower_non_local_assignment_write(ctx, place, &restored, span);
+    release_plan_local(ctx, &temp, &held_type, span);
+}
+
+/// Records in a flag local whether the way to `place` goes through an object's offsets or a
+/// magic property, so that PHP reads a copy it never writes back.
+///
+/// A magic root is recognised from the receiver's class without reading the property. Only a
+/// container whose static type leaves it open is then tested, outermost first, so nothing is
+/// read through an object. Returns `None` when neither can happen.
+fn flag_overloaded_element(
+    ctx: &mut LoweringContext<'_, '_>,
+    place: &Expr,
+    span: crate::span::Span,
+) -> Option<String> {
+    let mut containers = Vec::new();
+    let mut current = place;
+    while let ExprKind::ArrayAccess { array, .. } = &current.kind {
+        containers.push(array.as_ref());
+        current = array;
+    }
+    let open = containers.iter().any(|container| {
+        !matches!(
+            static_place_type(ctx, container).map(|ty| ty.codegen_repr()),
+            Some(PhpType::Array(_) | PhpType::AssocArray { .. })
+        )
+    });
+    let magic = containers
+        .last()
+        .and_then(|root| magic_property_test(ctx, root, span));
+    if !open && magic.is_none() {
+        return None;
+    }
+    let flag = ctx.declare_synthetic_php_local(PhpType::Bool);
+    let initial = magic.unwrap_or_else(|| Expr::new(ExprKind::BoolLiteral(false), span));
+    let value = lower_expr(ctx, &initial);
+    ctx.store_local(&flag, value, PhpType::Bool, Some(span));
+    if !open {
+        return Some(flag);
+    }
+    let null = Expr::new(ExprKind::Null, span);
+    let test = containers
+        .iter()
+        .rev()
+        .map(|container| {
+            // A statically typed object is read as it is: `??` is only for a container that
+            // may be missing.
+            let typed_object = matches!(
+                static_place_type(ctx, container).map(|ty| ty.codegen_repr()),
+                Some(PhpType::Object(_))
+            );
+            let value = if typed_object {
+                (*container).clone()
+            } else {
+                Expr::new(
+                    ExprKind::NullCoalesce {
+                        value: Box::new((*container).clone()),
+                        default: Box::new(null.clone()),
+                    },
+                    span,
+                )
+            };
+            let object = Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("is_object"),
+                    args: vec![value.clone()],
+                },
+                span,
+            );
+            match attached_storage_test(ctx, &value, span) {
+                Some(attached) => Expr::binop(
+                    object,
+                    crate::parser::ast::BinOp::And,
+                    Expr::new(ExprKind::Not(Box::new(attached)), span),
+                ),
+                None => object,
+            }
+        })
+        .reduce(|left, right| {
+            Expr::new(
+                ExprKind::BinaryOp {
+                    left: Box::new(left),
+                    op: crate::parser::ast::BinOp::Or,
+                    right: Box::new(right),
+                },
+                span,
+            )
+        })?;
+    unless_flagged(ctx, Some(&flag), span, |ctx| {
+        let value = lower_expr(ctx, &test);
+        ctx.store_local(&flag, value, PhpType::Bool, Some(span));
+    });
+    Some(flag)
+}
+
+/// Raises PHP's "Indirect modification" notice when the `flag` local says the element moved
+/// is a copy read through `__get()` or an object's offsets.
+fn notice_unwritten_copy(
+    ctx: &mut LoweringContext<'_, '_>,
+    place: &Expr,
+    flag: &str,
+    span: crate::span::Span,
+) {
+    let mut containers = Vec::new();
+    let mut current = place;
+    while let ExprKind::ArrayAccess { array, .. } = &current.kind {
+        containers.push(array.as_ref());
+        current = array;
+    }
+    let call = |name: &str, args: Vec<Expr>| {
+        Expr::new(ExprKind::FunctionCall { name: Name::unqualified(name), args }, span)
+    };
+    let notice = |what: &str, receiver: &Expr, rest: Vec<Expr>| {
+        let text = |value: &str| Expr::new(ExprKind::StringLiteral(value.to_string()), span);
+        let joined = |left: Expr, right: Expr| {
+            Expr::binop(left, crate::parser::ast::BinOp::Concat, right)
+        };
+        let message = rest.into_iter().fold(
+            joined(
+                text(&format!("Indirect modification of overloaded {what} ")),
+                call("get_class", vec![receiver.clone()]),
+            ),
+            joined,
+        );
+        let message = joined(message, text(" has no effect"));
+        vec![crate::parser::ast::Stmt::new(
+            crate::parser::ast::StmtKind::ExprStmt(call("__elephc_builtin_notice", vec![message])),
+            span,
+        )]
+    };
+    let mut branches = Vec::new();
+    if let Some(root) = containers.last() {
+        let text = |value: String| Expr::new(ExprKind::StringLiteral(value), span);
+        let named = match &root.kind {
+            ExprKind::PropertyAccess { object, property } => {
+                Some((object, vec![text(format!("::${property}"))]))
+            }
+            ExprKind::DynamicPropertyAccess { object, property } => {
+                Some((object, vec![text("::$".to_string()), property.as_ref().clone()]))
+            }
+            _ => None,
+        };
+        if let Some((object, rest)) = named {
+            if let Some(test) = magic_property_test(ctx, root, span) {
+                branches.push((test, notice("property", object, rest)));
+            }
+        }
+    }
+    for container in containers.iter().rev() {
+        let typed = static_place_type(ctx, container).map(|ty| ty.codegen_repr());
+        if matches!(typed, Some(PhpType::Array(_) | PhpType::AssocArray { .. })) {
+            continue;
+        }
+        let test = call("is_object", vec![(*container).clone()]);
+        branches.push((test, notice("element of", container, Vec::new())));
+    }
+    let mut branches = branches.into_iter();
+    let Some((condition, body)) = branches.next() else { return; };
+    let chain = crate::synthetic_class::s_if(condition, body, branches.collect(), None);
+    let mut guard = crate::synthetic_class::s_if(
+        Expr::new(ExprKind::Variable(flag.to_string()), span),
+        vec![chain],
+        Vec::new(),
+        None,
+    );
+    guard.span = span;
+    crate::ir_lower::stmt::lower_stmt(ctx, &guard);
+}
+
+/// Builds the runtime test for `value` being an `ArrayObject` or `ArrayIterator` that hands
+/// out its own storage: PHP moves such an element in place, so it is written back like an
+/// array element. A subclass with its own `offsetGet()` or `offsetSet()` is left out.
+fn attached_storage_test(
+    ctx: &LoweringContext<'_, '_>,
+    value: &Expr,
+    span: crate::span::Span,
+) -> Option<Expr> {
+    let native = ["ArrayObject", "ArrayIterator"];
+    let internal = |name: &str| ctx.classes.get(name).is_some_and(|class| class.is_internal);
+    let mut overriding: Vec<&String> = ctx
+        .classes
+        .iter()
+        .filter(|(_, class)| {
+            !class.is_internal
+                && ["offsetget", "offsetset"].iter().any(|method| {
+                    class
+                        .method_impl_classes
+                        .get(*method)
+                        .is_some_and(|owner| !internal(owner))
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    overriding.sort();
+    let any_of = |names: Vec<&str>| {
+        names
+            .into_iter()
+            .map(|name| {
+                Expr::new(
+                    ExprKind::InstanceOf {
+                        value: Box::new(value.clone()),
+                        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(name)),
+                    },
+                    span,
+                )
+            })
+            .reduce(|left, right| Expr::binop(left, crate::parser::ast::BinOp::Or, right))
+    };
+    let stored = any_of(native.into_iter().filter(|name| internal(name)).collect())?;
+    Some(match any_of(overriding.iter().map(|name| name.as_str()).collect()) {
+        Some(own) => Expr::binop(
+            stored,
+            crate::parser::ast::BinOp::And,
+            Expr::new(ExprKind::Not(Box::new(own)), span),
+        ),
+        None => stored,
+    })
+}
+
+/// Builds the runtime test for `root` being a property that its receiver serves through
+/// `__get()`: an instance of a class with `__get()` that does not show that property here.
+fn magic_property_test(
+    ctx: &LoweringContext<'_, '_>,
+    root: &Expr,
+    span: crate::span::Span,
+) -> Option<Expr> {
+    let (object, property, computed) = match &root.kind {
+        ExprKind::PropertyAccess { object, property } => (object, Some(property), None),
+        ExprKind::DynamicPropertyAccess { object, property } => (object, None, Some(property)),
+        _ => return None,
+    };
+    // Class maps are unordered; sorted names keep the emitted program reproducible.
+    let mut magic: Vec<_> = ctx
+        .classes
+        .iter()
+        .filter(|(_, class)| class.methods.contains_key("__get"))
+        .collect();
+    magic.sort_by_key(|(name, _)| name.as_str());
+    let instance = |name: &str| {
+        Expr::new(
+            ExprKind::InstanceOf {
+                value: object.clone(),
+                target: crate::parser::ast::InstanceOfTarget::Name(Name::from(name)),
+            },
+            span,
+        )
+    };
+    let either = |left: Expr, right: Expr| Expr::binop(left, crate::parser::ast::BinOp::Or, right);
+    let both = |left: Expr, right: Expr| Expr::binop(left, crate::parser::ast::BinOp::And, right);
+    let mut hidden = Vec::new();
+    let mut shown = Vec::new();
+    for (name, class) in magic {
+        let inside = ctx.current_class.as_deref() == Some(name.as_str());
+        let visible: Vec<&String> = class
+            .properties
+            .iter()
+            .map(|(declared, _)| declared)
+            .filter(|declared| {
+                inside
+                    || matches!(
+                        class.property_visibilities.get(*declared),
+                        Some(crate::parser::ast::Visibility::Public)
+                    )
+            })
+            .collect();
+        match (property, computed) {
+            (Some(property), _) if visible.contains(&property) => shown.push(instance(name)),
+            (Some(_), _) => hidden.push(instance(name)),
+            // A computed name is matched against the visible ones at run time.
+            (None, Some(computed)) => {
+                hidden.push(instance(name));
+                if !visible.is_empty() {
+                    let text = |value: &str| {
+                        Expr::new(ExprKind::StringLiteral(value.to_string()), span)
+                    };
+                    let names = visible.iter().map(|declared| text(declared)).collect();
+                    let listed = Expr::new(
+                        ExprKind::FunctionCall {
+                            name: Name::unqualified("in_array"),
+                            args: vec![
+                                computed.as_ref().clone(),
+                                Expr::new(ExprKind::ArrayLiteral(names), span),
+                            ],
+                        },
+                        span,
+                    );
+                    shown.push(both(instance(name), listed));
+                }
+            }
+            (None, None) => return None,
+        }
+    }
+    let hidden = hidden.into_iter().reduce(either)?;
+    Some(match shown.into_iter().reduce(either) {
+        Some(shown) => both(hidden, Expr::new(ExprKind::Not(Box::new(shown)), span)),
+        None => hidden,
+    })
+}
+
+/// Takes a second hold on the copy in `temp` when the `flag` local says it is not written back.
+///
+/// The move otherwise takes the copy and the value it was read from for a single array held by
+/// its place and temporary, and would move the pointer they share.
+fn hold_unwritten_copy(
+    ctx: &mut LoweringContext<'_, '_>,
+    flag: &str,
+    temp: &str,
+    span: crate::span::Span,
+) -> String {
+    let variable = |name: &str| Box::new(Expr::new(ExprKind::Variable(name.to_string()), span));
+    let choice = Expr::new(
+        ExprKind::Ternary {
+            condition: variable(flag),
+            then_expr: variable(temp),
+            else_expr: Box::new(Expr::new(ExprKind::Null, span)),
+        },
+        span,
+    );
+    let value = lower_expr(ctx, &choice);
+    let value_type = normalize_value_php_type(ctx.builder.value_php_type(value.value));
+    let hold = ctx.declare_synthetic_php_local(value_type.clone());
+    ctx.store_local(&hold, value, value_type, Some(span));
+    hold
+}
+
+/// Lowers `body`, skipping it at run time when the `flag` local is true.
+fn unless_flagged(
+    ctx: &mut LoweringContext<'_, '_>,
+    flag: Option<&str>,
+    span: crate::span::Span,
+    body: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
+    let Some(flag) = flag else {
+        body(ctx);
+        return;
+    };
+    let condition = lower_expr(ctx, &Expr::new(ExprKind::Variable(flag.to_string()), span)).value;
+    let run = ctx.builder.create_named_block("ref.element.array", vec![]);
+    let merge = ctx.builder.create_named_block("ref.element.merge", vec![]);
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: condition,
+        then_target: merge,
+        then_args: Vec::new(),
+        else_target: run,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(run);
+    body(ctx);
+    super::merge_temps::branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
 }
 
 /// Narrows a boxed reference result back to the property's declared storage.
@@ -858,7 +1273,10 @@ pub(super) fn lower_builtin_ref_place_call(
                 is_candidate_place_shape(place)
             } else {
                 ref_param_binding(&sig, *index, arg).is_some_and(|(param_index, place)| {
+                    // A pointer move takes this path for every element, so that the whole way
+                    // to it is separated even where its static type is only `mixed`.
                     is_array_place(ctx, place, &sig.params[param_index].1)
+                        || moves_array_pointer(canonical) && is_array_element_place(ctx, place)
                 })
             }
         })
@@ -877,11 +1295,37 @@ pub(super) fn lower_builtin_ref_place_call(
                 _ => arg,
             }
         } else { ref_param_place(&sig, index, arg)? };
-        let place = stabilize_place(ctx, place_arg);
+        // A temporary element has no write-back, so it is read as written, which keeps the
+        // source order of its call and its index.
+        let temporary = moves_array_pointer(canonical)
+            && matches!(place_arg.kind, ExprKind::ArrayAccess { .. })
+            && is_temporary_element(place_arg);
+        let place = if temporary { place_arg.clone() } else { stabilize_place(ctx, place_arg) };
+        let mut overloaded = None;
+        if temporary {
+            // An element of a call's result moves as a copy.
+            let flag = ctx.declare_synthetic_php_local(PhpType::Bool);
+            let value = lower_expr(ctx, &Expr::new(ExprKind::BoolLiteral(true), place_arg.span));
+            ctx.store_local(&flag, value, PhpType::Bool, Some(place_arg.span));
+            overloaded = Some(flag);
+        } else if moves_array_pointer(canonical) && is_array_element_place(ctx, &place) {
+            overloaded = flag_overloaded_element(ctx, &place, place_arg.span);
+            unless_flagged(ctx, overloaded.as_deref(), place_arg.span, |ctx| {
+                element_guard::guard_moved_element(ctx, canonical, &place, place_arg.span);
+                separate_element_holders(ctx, &place, place_arg.span);
+            });
+        }
         let read = lower_expr(ctx, &place);
         let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
         let temp = ctx.declare_synthetic_php_local(value_type.clone());
         ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
+        if let Some(flag) = overloaded.as_deref().filter(|_| !temporary) {
+            notice_unwritten_copy(ctx, &place, flag, place_arg.span);
+        }
+        let overloaded = overloaded.map(|flag| {
+            let hold = hold_unwritten_copy(ctx, &flag, &temp, place_arg.span);
+            OverloadedCopy { writable: !temporary, flag, hold }
+        });
         let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
         call_args[index] = match &arg.kind {
             ExprKind::NamedArg { name, .. } => Expr::new(
@@ -901,6 +1345,7 @@ pub(super) fn lower_builtin_ref_place_call(
             temp_type: value_type,
             promoted: false,
             snapshot: None,
+            overloaded,
         });
     }
     // Every rewritten argument now names a plain local (directly, or as the value of the named
@@ -916,6 +1361,19 @@ pub(super) fn lower_builtin_ref_place_call(
     }));
     let result = lower_function_call(ctx, name, &call_args, expr);
     for plan in plans {
+        if let Some(OverloadedCopy { writable, flag, hold }) = &plan.overloaded {
+            // A pointer move records no snapshot, so the two branches are the whole write-back.
+            let write = |ctx: &mut LoweringContext<'_, '_>| {
+                let value = Expr::new(ExprKind::Variable(plan.temp.clone()), plan.place.span);
+                lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            };
+            if *writable {
+                unless_flagged(ctx, Some(flag), plan.place.span, write);
+            }
+            release_plan_local(ctx, &plan.temp, &plan.temp_type, expr.span);
+            release_plan_local(ctx, hold, &PhpType::Mixed, expr.span);
+            continue;
+        }
         let writeback = |ctx: &mut LoweringContext<'_, '_>| {
             let value = Expr::new(ExprKind::Variable(plan.temp.clone()), plan.place.span);
             lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
@@ -1260,6 +1718,22 @@ pub(super) fn stabilize_place(ctx: &mut LoweringContext<'_, '_>, place: &Expr) -
                     object: Box::new(object),
                     property: property.clone(),
                 },
+                place.span,
+            )
+        }
+        // A computed property name is evaluated once, after its receiver, like an index.
+        ExprKind::DynamicPropertyAccess { object, property } => {
+            let receiver = Expr::new(
+                ExprKind::PropertyAccess { object: object.clone(), property: String::new() },
+                place.span,
+            );
+            let receiver = stabilize_place(ctx, &receiver);
+            let ExprKind::PropertyAccess { object, .. } = receiver.kind else {
+                return place.clone();
+            };
+            let property = stabilize_index(ctx, property);
+            Expr::new(
+                ExprKind::DynamicPropertyAccess { object, property: Box::new(property) },
                 place.span,
             )
         }

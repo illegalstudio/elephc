@@ -154,6 +154,39 @@ pub(in crate::interpreter) fn eval_call_arg_value(
     eval_call_arg_value_with_mode(expr, false, context, caller_scope, values)
 }
 
+/// Releases the keys and receivers a reference target still owns once its write is done.
+pub(in crate::interpreter) fn release_reference_target_owners(
+    target: Option<&mut EvalReferenceTarget>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let mut owners = Vec::new();
+    argument_owners::capture_abandoned_reference_owners(target, &mut owners);
+    let mut released = Ok(());
+    for owner in owners.into_iter().rev() {
+        let result = release_expr_result(owner, context, values);
+        if released.is_ok() { released = result; }
+    }
+    released
+}
+
+/// Evaluates the argument of an array pointer move. An element reached through an
+/// `ArrayObject` or `ArrayIterator` is its attached storage, and one read through `__get()`
+/// is a copy with no place to write back.
+pub(in crate::interpreter) fn eval_pointer_arg_value(
+    expr: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    caller_scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
+    match expr {
+        EvalExpr::ArrayGet { array, index } => {
+            eval_nested_array_element_call_arg_value(array, index, false, true, context, caller_scope, values)
+        }
+        _ => eval_call_arg_value(expr, context, caller_scope, values),
+    }
+}
+
 /// Fetches reference selections in write context before later arguments are evaluated.
 fn eval_call_arg_value_with_mode(
     expr: &EvalExpr, by_reference: bool, context: &mut ElephcEvalContext,
@@ -183,7 +216,7 @@ fn eval_call_arg_value_with_selection(
             ))
         }
         EvalExpr::ArrayGet { array, index } => {
-            eval_nested_array_element_call_arg_value(array, index, by_reference, context, caller_scope, values)
+            eval_nested_array_element_call_arg_value(array, index, by_reference, false, context, caller_scope, values)
         }
         EvalExpr::PropertyGet { object, property } => {
             let access_scope = context.execution_scope();
@@ -316,17 +349,75 @@ fn eval_property_call_arg_value(
     Ok((value, Some(EvalReferenceTarget::ObjectProperty { object, property, access_scope })))
 }
 
+/// Reads a property on the way to an element whose pointer moves: one served by `__get()`
+/// is a copy with no place to write back.
+fn eval_pointer_property_value(
+    object: RuntimeCellHandle,
+    property: String,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
+    if crate::interpreter::statements::property_served_by_get(object, &property, context, values)? {
+        let value = eval_property_get_result(object, &property, context, values).and_then(|value| {
+            if values.type_tag(value)? != EVAL_TAG_OBJECT {
+                let class = eval_dynamic_class_name(object, context, values)?;
+                eval_dispatch_php_error(
+                    &format!(
+                        "Indirect modification of overloaded property {class}::${property} has no effect"
+                    ),
+                    8, context, values,
+                )?;
+            }
+            Ok(value)
+        });
+        release_expr_result(object, context, values)?;
+        return Ok((value?, None));
+    }
+    let access_scope = context.execution_scope();
+    eval_property_call_arg_value(object, property, access_scope, None, context, values)
+}
+
 /// Keeps indexed argument receivers and keys alive until either selection or reference writeback ends.
 fn eval_nested_array_element_call_arg_value(
-    array: &EvalExpr, index: &EvalExpr, by_reference: bool, context: &mut ElephcEvalContext,
-    caller_scope: &mut ElephcEvalScope, values: &mut impl RuntimeValueOps,
+    array: &EvalExpr, index: &EvalExpr, by_reference: bool, moves_pointer: bool,
+    context: &mut ElephcEvalContext, caller_scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
-    let (array, mut array_target) = eval_call_arg_value_with_selection(array,
-        by_reference.then_some(elephc_builtin_contract::ObjectProperty::WriteSelect), context, caller_scope, values)?;
+    let (array, mut array_target) = match array {
+        EvalExpr::ArrayGet { array, index } if moves_pointer => eval_nested_array_element_call_arg_value(
+            array, index, by_reference, true, context, caller_scope, values)?,
+        EvalExpr::PropertyGet { object, property } if moves_pointer => {
+            let object = eval_call_argument_receiver(object, by_reference, context, caller_scope, values)?;
+            eval_pointer_property_value(object, property.clone(), context, values)?
+        }
+        EvalExpr::DynamicPropertyGet { object, property } if moves_pointer => {
+            let object = eval_call_argument_receiver(object, by_reference, context, caller_scope, values)?;
+            let property = match eval_dynamic_member_name(property, context, caller_scope, values) {
+                Ok(property) => property,
+                Err(status) => {
+                    let _ = release_expr_result(object, context, values);
+                    return Err(status);
+                }
+            };
+            eval_pointer_property_value(object, property, context, values)?
+        }
+        _ => eval_call_arg_value_with_selection(array,
+            by_reference.then_some(elephc_builtin_contract::ObjectProperty::WriteSelect), context, caller_scope, values)?,
+    };
     let mut index_owner = None;
     let result = (|| {
         let index = eval_expr(index, context, caller_scope, values)?;
         index_owner = Some(index);
+        if moves_pointer && values.type_tag(array)? == EVAL_TAG_STRING {
+            return eval_throw_error(
+                "Cannot create references to/from string offsets", context, values);
+        }
+        if moves_pointer && values.type_tag(array)? == EVAL_TAG_OBJECT
+            && crate::interpreter::statements::attaches_spl_storage(array, context, values)?
+        {
+            let cell = values.spl_storage_fetch_for_write(array, index)?;
+            return Ok((cell, Some(EvalReferenceTarget::Cell { cell: cell.borrowed() })));
+        }
         let value = if by_reference {
             match runtime_ops::simplexml_properties::dimension(values, array.borrowed(),
                 elephc_builtin_contract::ObjectDimension::WriteSelect, vec![index.borrowed()])?
@@ -348,6 +439,13 @@ fn eval_nested_array_element_call_arg_value(
                 Ok(native) => native,
                 Err(status) => { let _ = release_expr_result(value, context, values); return Err(status); }
             };
+            if moves_pointer && !native && values.type_tag(value)? != EVAL_TAG_OBJECT {
+                let class = eval_dynamic_class_name(array, context, values)?;
+                eval_dispatch_php_error(
+                    &format!("Indirect modification of overloaded element of {class} has no effect"),
+                    8, context, values,
+                )?;
+            }
             let target = native.then(|| EvalReferenceTarget::Cell { cell: value.borrowed() });
             return Ok((value, target));
         }

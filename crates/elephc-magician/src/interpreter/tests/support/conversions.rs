@@ -87,6 +87,13 @@ impl FakeOps {
         if let (FakeValue::Int(left), FakeValue::Int(right)) = (&left, &right) {
             return (left.cmp(right), false);
         }
+        // Two strings compare as bytes unless both are numeric.
+        if let (Some(left), Some(right)) = (fake_string_bytes(&left), fake_string_bytes(&right)) {
+            let numeric = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<f64>().ok();
+            if numeric(left).is_none() || numeric(right).is_none() {
+                return (left.cmp(right), false);
+            }
+        }
         let Some(ordering) = self.fake_numeric(&left).partial_cmp(&self.fake_numeric(&right)) else {
             return (std::cmp::Ordering::Greater, true);
         };
@@ -178,5 +185,14 @@ impl FakeOps {
             FakeValue::Resource(value) => format!("Resource id #{}", self.fake_resource_id(*value)),
             FakeValue::InvokerRefCell(_) => "[invoker-ref]".to_string(),
         }
+    }
+}
+
+/// Returns the bytes of a fake string value.
+fn fake_string_bytes(value: &FakeValue) -> Option<&[u8]> {
+    match value {
+        FakeValue::String(value) => Some(value.as_bytes()),
+        FakeValue::Bytes(value) => Some(value),
+        _ => None,
     }
 }

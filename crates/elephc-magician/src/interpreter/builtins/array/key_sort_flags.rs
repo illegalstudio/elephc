@@ -1,5 +1,5 @@
 //! Purpose:
-//! The key comparisons `ksort()`/`krsort()` select with PHP's `$flags` argument, for eval.
+//! The comparisons the sort builtins select with PHP's `$flags` argument, for eval.
 //!
 //! Called from:
 //! - `crate::interpreter::builtins::array::sort`.
@@ -62,7 +62,18 @@ pub(in crate::interpreter) fn eval_key_sort_compare(
     }
     let left = eval_key_bytes(left, values)?;
     let right = eval_key_bytes(right, values)?;
-    Ok(match mode {
+    Ok(eval_sort_bytes_compare(mode, left, right))
+}
+
+/// Orders two byte strings under one of the byte-comparing modes.
+///
+/// `Regular` and `Numeric` do not compare bytes and answer `Equal`.
+pub(in crate::interpreter) fn eval_sort_bytes_compare(
+    mode: EvalKeySortMode,
+    left: Vec<u8>,
+    right: Vec<u8>,
+) -> Ordering {
+    match mode {
         EvalKeySortMode::Regular | EvalKeySortMode::Numeric => Ordering::Equal,
         EvalKeySortMode::Binary { fold_case: false } => left.cmp(&right),
         EvalKeySortMode::Binary { fold_case: true } => {
@@ -74,7 +85,7 @@ pub(in crate::interpreter) fn eval_key_sort_compare(
         }
         EvalKeySortMode::Locale => eval_strcoll(&left, &right),
         EvalKeySortMode::Natural { fold_case } => eval_strnatcmp(&left, &right, fold_case),
-    })
+    }
 }
 
 /// Orders two keys under `SORT_NUMERIC`.

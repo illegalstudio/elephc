@@ -509,3 +509,31 @@ var_dump($r);
         "array(1) {\n  [\"k\"]=>\n  array(1) {\n    [\"x\"]=>\n    array(2) {\n      [0]=>\n      int(1)\n      [1]=>\n      int(1)\n    }\n  }\n}\n"
     );
 }
+
+/// Rows PHP cannot compare, here objects of unrelated classes, end up in the order PHP's sort
+/// engine leaves them, and a comparison that throws leaves both arrays as they were.
+#[test]
+fn test_array_multisort_boxed_rows_follow_the_php_sort_engine() {
+    let out = compile_and_run(
+        r#"<?php
+class A {} class B {} class C {}
+class S {
+    public function __construct(public string $s) {}
+    public function __toString(): string { if ($this->s === "x") throw new Exception("boom"); return $this->s; }
+}
+function f(mixed $a, mixed $b) {
+    array_multisort($a, $b);
+    foreach ($a as $o) echo get_class($o);
+    echo " ", implode($b), " ";
+}
+function g(mixed $a, mixed $b) {
+    try { array_multisort($a, $b); } catch (Exception $e) { echo $e->getMessage(), " "; }
+    echo implode($b);
+}
+f([new A, new B, new C], [1, 2, 3]);
+f([new A, new B, new C, new A, new B, new C], [6, 5, 4, 3, 2, 1]);
+g([new S("c"), "b", new S("x"), "a", "d"], [1, 2, 3, 4, 5]);
+"#,
+    );
+    assert_eq!(out, "BCA 231 CBACBA 123456 boom 12345");
+}

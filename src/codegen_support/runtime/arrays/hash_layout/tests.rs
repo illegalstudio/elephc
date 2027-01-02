@@ -60,6 +60,12 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         emitter.label_global(symbol);
         emitter.instruction(if target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject reference paths outside this growth fixture
     }
+    for symbol in ["__rt_array_cursor_copy", "__rt_array_cursor_unset", "__rt_array_cursor_dup",
+        "__rt_hash_cursor_insert", "__rt_hash_cursor_carry", "__rt_array_cursor_leave",
+        "__rt_array_cursor_forget"] {
+        emitter.label_global(symbol);
+        emitter.instruction("ret");                                             // this fixture moves no internal array pointer
+    }
     emitter.label_global("__rt_object_handle_acquire");
     emitter.instruction("ret");                                                 // fixture Error objects need no external handle registry
     emitter.label_global("fixture_grow_owned");
@@ -84,6 +90,10 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore caller linkage
     }
     emitter.instruction("ret");                                                 // return the borrowed matching entry
+    // The header clears its tracking word only for heap pointers; an empty extent skips it.
+    for symbol in ["_heap_buf", "_heap_off", "_array_cursor_index"] {
+        emitter.raw(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
+    }
     emitter.raw(&crate::codegen_support::data_section::comm_directive("_exc_value", 8, target));
     if target.platform == Platform::Linux { emitter.raw(".section .note.GNU-stack,\"\",@progbits"); }
     std::fs::write(directory.join("hash.s"), emitter.output()).unwrap();

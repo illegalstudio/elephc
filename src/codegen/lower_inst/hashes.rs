@@ -103,7 +103,7 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
             ctx.emitter.instruction("cmp x0, x9");                              // does the hash carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("b.eq {}", done));                 // missed-read sentinels pass through unconverted
-            abi::emit_call_label(ctx.emitter, helper);
+            super::arrays::emit_conversion_keeping_cursor(ctx, helper, "__rt_hash_to_mixed_in_place");
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(hash, "rdi")?;
@@ -113,7 +113,7 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
             ctx.emitter.instruction("cmp rdi, r10");                            // does the hash carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("je {}", done));                   // missed-read sentinels pass through unconverted
-            abi::emit_call_label(ctx.emitter, helper);
+            super::arrays::emit_conversion_keeping_cursor(ctx, helper, "__rt_hash_to_mixed_in_place");
         }
     }
     ctx.emitter.label(&done);

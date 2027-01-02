@@ -62,6 +62,12 @@ pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: 
         if !arm { emitter.instruction("mov rdi, rax"); }                        // adapt the private runtime unary input to C
         emitter.instruction(&format!("{} {destination}", if arm { "b" } else { "jmp" })); // delegate ownership accounting to the C fixture
     }
+    for symbol in ["__rt_array_cursor_copy", "__rt_array_cursor_unset", "__rt_array_cursor_dup",
+        "__rt_hash_cursor_insert", "__rt_hash_cursor_carry", "__rt_array_cursor_leave",
+        "__rt_array_cursor_forget"] {
+        emitter.label_global(symbol);
+        emitter.instruction("ret");                                             // these fixtures move no internal array pointer
+    }
     for symbol in [
         "__rt_tagged_reference_assignment_error_new",
         "__rt_cleanup_preserve_exception",
@@ -69,6 +75,10 @@ pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: 
     ] {
         emitter.label_global(symbol);
         emitter.instruction(if arm { "brk #0" } else { "ud2" });                // invalid marker writes are outside this ownership fixture
+    }
+    // The header clears its tracking word only for heap pointers; an empty extent skips it.
+    for symbol in ["_heap_buf", "_heap_off", "_array_cursor_index"] {
+        emitter.raw(&crate::codegen_support::data_section::comm_directive(symbol, 8, emitter.target));
     }
     for symbol in ["_exc_value", "_rt_reference_validation_pins_top"] {
         emitter.raw(&crate::codegen_support::data_section::comm_directive(

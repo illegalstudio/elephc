@@ -725,6 +725,16 @@ pub(super) fn resolve_static_string_callable(
     if let Some(function_name) = lookup_folded_name(ctx.extern_functions.keys(), callback) {
         return Some(StaticCallableBinding::ExternFunction(function_name));
     }
+    // Some by-reference builtins cannot write the caller's variable through their own
+    // lowering here, so their generated declaration stands for them.
+    if crate::byref_builtin_prelude::replaces_static_call(callback) {
+        if let Some(wrapper) = lookup_folded_name(
+            ctx.functions.keys(),
+            &crate::byref_builtin_prelude::wrapper_name(callback),
+        ) {
+            return Some(StaticCallableBinding::UserFunction(wrapper));
+        }
+    }
     if let Some(function_name) = canonical_builtin_function_name(callback)
         .filter(|name| !crate::types::checker::builtins::catalog::compiler_only_builtin(name))
     {

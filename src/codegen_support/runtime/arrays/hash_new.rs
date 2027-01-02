@@ -9,6 +9,7 @@
 //! - Capacity is nonnegative and checked before multiplication or allocation.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use super::array_cursor::{emit_slot_aarch64, emit_slot_x86_64};
 use crate::codegen_support::runtime::{arrays::hash_layout, data::ARRAY_ALLOC_SIZE_MSG};
 
 /// Allocates an empty hash from capacity and value type, returning its stable header.
@@ -57,6 +58,11 @@ pub fn emit_hash_new(emitter: &mut Emitter) {
     emitter.instruction("sub x9, x9, #1");                                      // count the remaining entries
     emitter.instruction("b __rt_hash_new_zero");                                // continue entry initialization
     emitter.label("__rt_hash_new_done");
+    // -- a reused header must not inherit another table's layout --
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_hash_new_return");
+    emitter.instruction("str wzr, [x9, #4]");                                   // nothing has been removed yet
+    emitter.instruction("str wzr, [x9, #8]");                                   // and no gap position
+    emitter.label("__rt_hash_new_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore caller linkage
     emitter.instruction("add sp, sp, #48");                                     // release constructor state
     emitter.instruction("ret");                                                 // return the stable hash header
@@ -113,6 +119,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r11, 1");                                          // count the remaining entries
     emitter.instruction("jmp __rt_hash_new_zero");                              // continue entry initialization
     emitter.label("__rt_hash_new_done");
+    // -- a reused header must not inherit another table's layout --
+    emit_slot_x86_64(emitter, "rax", "r10", "r11", "__rt_hash_new_return");
+    emitter.instruction("mov DWORD PTR [r10 + 4], 0");                          // nothing has been removed yet
+    emitter.instruction("mov DWORD PTR [r10 + 8], 0");                          // and no gap position
+    emitter.label("__rt_hash_new_return");
     emitter.instruction("add rsp, 32");                                         // release constructor state
     emitter.instruction("pop rbp");                                             // restore caller linkage
     emitter.instruction("ret");                                                 // return the stable hash header

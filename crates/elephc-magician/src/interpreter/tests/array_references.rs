@@ -55,11 +55,8 @@ fn mbstring_array_reference_value_copy_metadata() {
         scope: &mut scope, name: "value".to_string(),
     });
     context.bind_array_element_alias(target, stale.clone(), EvalReferenceTarget::Cell { cell: first });
-    context.set_array_cursor(source, EvalArrayCursor::Position(1));
-    context.set_array_cursor(target, EvalArrayCursor::Invalid);
     context.copy_array_metadata(source, target);
     assert!(context.array_element_alias(target, &stale).is_none());
-    assert_eq!(context.array_cursor(target), EvalArrayCursor::Position(1));
     scope.set("value", later, ScopeCellOwnership::Borrowed);
     let mut owners = Vec::new();
     for token in [source, target] {
@@ -69,19 +66,13 @@ fn mbstring_array_reference_value_copy_metadata() {
     }
     context.copy_array_metadata(target, target);
     assert!(context.array_element_alias(target, &key).is_some());
-    assert_eq!(context.array_cursor(target), EvalArrayCursor::Position(1));
-    context.set_array_cursor(source, EvalArrayCursor::Position(0));
-    context.set_array_cursor(target, EvalArrayCursor::Invalid);
     context.copy_array_metadata(source, target);
-    assert_eq!(context.array_cursor(target), EvalArrayCursor::Position(0));
-    context.set_array_cursor(target, EvalArrayCursor::Invalid);
     context.clear_array_metadata(target);
     assert!(context.array_element_alias(target, &key).is_none());
-    assert_eq!(context.array_cursor(target), EvalArrayCursor::Position(0));
     assert!(owners.is_empty());
 }
 
-/// Whole-reference replacement updates alias and cursor metadata before releasing the old value.
+/// Whole-reference replacement updates alias metadata before releasing the old value.
 #[test]
 fn array_reference_replacement_refreshes_metadata() {
     for through_cell in [false, true] {
@@ -94,12 +85,10 @@ fn array_reference_replacement_refreshes_metadata() {
         let key = EvalArrayReferenceKey::String(b"new".to_vec());
         let before = values.string("before").unwrap();
         context.bind_array_element_alias(reference, stale.clone(), EvalReferenceTarget::Cell { cell: before });
-        context.set_array_cursor(reference, EvalArrayCursor::Invalid);
         scope.set("array", reference, ScopeCellOwnership::Borrowed);
         let replacement = values.array_new(1).unwrap();
         let after = values.string("after").unwrap();
         context.bind_array_element_alias(replacement, key.clone(), EvalReferenceTarget::Cell { cell: after });
-        context.set_array_cursor(replacement, EvalArrayCursor::Position(1));
         let target = EvalReferenceTarget::Cell { cell: reference };
         if through_cell {
             write_back_method_ref_target(&target, replacement, &mut context, &mut values).unwrap();
@@ -109,7 +98,6 @@ fn array_reference_replacement_refreshes_metadata() {
             }
         }
         assert!(context.array_element_alias(reference, &stale).is_none(), "through_cell={through_cell}");
-        assert_eq!(context.array_cursor(reference), EvalArrayCursor::Position(1));
         let mut owners = Vec::new();
         let current = read_owned_array_reference(reference, key.clone(), &mut context, &mut values, &mut owners).unwrap().unwrap();
         assert_eq!(values.get(current), FakeValue::String("after".into()));
@@ -123,7 +111,6 @@ fn array_reference_replacement_refreshes_metadata() {
             }
         }
         assert!(context.array_element_alias(reference, &key).is_none());
-        assert_eq!(context.array_cursor(reference), EvalArrayCursor::Position(0));
         assert!(owners.is_empty());
     }
 }
@@ -151,14 +138,12 @@ fn assert_array_element_writeback_preserves_metadata(through_cell: bool) {
     } else {
         EvalReferenceTarget::ArrayElement { scope: &mut scope, array_name: "array".into(), index }
     };
-    for cursor in [EvalArrayCursor::Position(1), EvalArrayCursor::Invalid] {
-        context.set_array_cursor(reference, cursor);
+    for _ in 0..2 {
         let replacement = values.int(9).unwrap();
         write_back_method_ref_target(&target, replacement, &mut context, &mut values).unwrap();
         let written = values.array_get(reference, index).unwrap();
         assert_eq!(values.get(written), FakeValue::Int(9));
         values.release(written).unwrap();
-        assert_eq!(context.array_cursor(reference), cursor);
         let after = values.int(7).unwrap();
         let previous = values.reference_replace(alias, after).unwrap();
         values.release(previous).unwrap();

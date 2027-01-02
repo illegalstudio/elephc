@@ -47,7 +47,7 @@ pub fn emit_array_ensure_unique(emitter: &mut Emitter) {
     // -- only shared arrays need to be cloned --
     emitter.instruction("ldr w9, [x0, #-12]");                                  // load the current array refcount from the uniform header
     emitter.instruction("cmp w9, #1");                                          // is there more than one owner of this array?
-    emitter.instruction("b.ls __rt_array_ensure_unique_done");                  // refcount <= 1 means the array can be mutated in place
+    emitter.instruction("b.ls __rt_array_ensure_unique_owned");                 // refcount <= 1 means the array can be mutated in place
 
     // -- clone the shared array and release this mutator's old owner slot --
     emitter.instruction("sub sp, sp, #32");                                     // allocate a small stack frame for the split path
@@ -61,6 +61,11 @@ pub fn emit_array_ensure_unique(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // return the new unique container
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // deallocate the split-path stack frame
+    emitter.instruction("ret");                                                 // the clone is linked to nothing
+
+    // -- a sole owner is about to write: unlink it from arrays PHP still shares --
+    emitter.label("__rt_array_ensure_unique_owned");
+    emitter.instruction("b __rt_array_cursor_leave");                           // returns x0 to the caller
 
     emitter.label("__rt_array_ensure_unique_done");
     emitter.instruction("ret");                                                 // return with x0 = a unique array pointer
@@ -92,7 +97,7 @@ fn emit_array_ensure_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_ensure_unique_done");                    // sentinel-null arrays from missed reads have no header to split
     emitter.instruction("mov r10d, DWORD PTR [rdi - 12]");                      // load the current indexed-array refcount from the uniform heap header
     emitter.instruction("cmp r10d, 1");                                         // does the indexed array have more than one logical owner?
-    emitter.instruction("jbe __rt_array_ensure_unique_done");                   // refcount <= 1 means the indexed array can be mutated in place
+    emitter.instruction("jbe __rt_array_ensure_unique_owned");                  // refcount <= 1 means the indexed array can be mutated in place
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving copy-on-write spill space
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved shared indexed-array pointer
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned spill slot for the shared indexed-array pointer across the clone call
@@ -104,6 +109,11 @@ fn emit_array_ensure_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the new unique container
     emitter.instruction("add rsp, 16");                                         // release the aligned copy-on-write spill slot before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the copy-on-write split
+    emitter.instruction("ret");                                                 // the clone is linked to nothing
+
+    // -- a sole owner is about to write: unlink it from arrays PHP still shares --
+    emitter.label("__rt_array_ensure_unique_owned");
+    emitter.instruction("jmp __rt_array_cursor_leave");                         // returns rax to the caller
     emitter.label("__rt_array_ensure_unique_done");
     emitter.instruction("ret");                                                 // return to the caller with rax holding the unique indexed-array pointer
 }

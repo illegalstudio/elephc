@@ -35,6 +35,8 @@ pub(in crate::ir_lower) use builtin_wrappers::lower_builtin_callable_body;
 mod closure_defaults;
 pub(crate) use crate::types::deferred_defaults::contains_deferred_error;
 mod object_comparisons;
+mod sort_flag_comparator;
+pub(crate) use sort_flag_comparator::lower_sort_flag_comparator;
 pub(super) use object_comparisons::lower_object_comparison_dispatch;
 mod user_wrapper_context;
 pub(super) use user_wrapper_context::lower_user_wrapper_context_dispatch;
@@ -257,6 +259,8 @@ pub(crate) fn lower_user_function(
     function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     function.flags.is_null_return = is_null_only_return_type(return_type);
+    // The declaration that stands for a by-reference builtin reports the builtin's name.
+    function.display_name = crate::byref_builtin_prelude::public_name(name).map(str::to_string);
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
     function.source_name = crate::generics::promotable_clones::promotable_clone_source_name(name)

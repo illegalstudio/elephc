@@ -63,17 +63,22 @@ unset($words, $alias, $floats, $mixed);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// Declared arrays retain the existing explicit restriction against non-scalar Mixed sorting.
+/// Declared arrays sort nested arrays like PHP and release every temporary.
 #[test]
-fn test_boxed_array_sort_keeps_non_scalar_guard() {
-    for name in ["sort", "rsort"] {
-        let error = compile_and_run_expect_failure(&format!(r#"<?php
-function guardedSort(array &$values): void {{ {name}($values); }}
-$values = [[2], [1]];
-guardedSort($values);
-"#));
-        assert!(error.contains("sorting Mixed arrays containing non-scalar values is not supported"), "{error}");
-    }
+fn test_boxed_array_sort_orders_nested_arrays() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function ascending(array &$values): void { sort($values); }
+function descending(array &$values): void { rsort($values); }
+$values = [[2], [1, 5], [1]];
+ascending($values);
+echo json_encode($values), "|";
+descending($values);
+echo json_encode($values);
+unset($values);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "[[1],[2],[1,5]]|[[1,5],[2],[1]]", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// A reindexing hash sort on a Mixed-widened local publishes its receiver ONCE and keeps the heap clean.

@@ -246,7 +246,7 @@ fn bind(
     let boxed = ctx.box_value_as_mixed(current, PhpType::Mixed, Some(span));
     let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
     let stored = crate::ir_lower::ownership::acquire_if_refcounted(ctx, boxed, Some(span));
-    ctx.store_call_argument_local(&temp, stored, PhpType::Mixed, Some(span));
+    ctx.store_local(&temp, stored, PhpType::Mixed, Some(span));
     if stored.value != boxed.value && ctx.value_is_owning_temporary(boxed) {
         crate::ir_lower::ownership::release_if_owned(ctx, boxed, Some(span));
     }

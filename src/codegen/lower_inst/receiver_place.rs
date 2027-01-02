@@ -179,6 +179,13 @@ impl ReceiverPlace {
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
     ) -> Result<Option<String>> {
+        // A container unboxed out of a Mixed local owns a reference next to the box's, so the
+        // box is released first; otherwise the split would copy an array nobody else holds.
+        if let Self::Local(slot) = self {
+            if ctx.value_is_unboxed_local_load(*slot, value)? {
+                ctx.release_mutated_source_local_owner(*slot, value)?;
+            }
+        }
         let Self::RefCell(slot) = self else {
             return Ok(None);
         };
@@ -256,6 +263,13 @@ impl ReceiverPlace {
             }
             Self::Opaque | Self::Property { .. } => return Ok(()),
         };
+        // A container unboxed out of a Mixed local carries the load's own reference. The reload
+        // below takes a new one, so the stale one is dropped first: keeping both would make the
+        // next helper split a container nobody else holds, and EIR's release would free it.
+        if matches!(self, Self::Local(_)) && ctx.value_is_unboxed_local_load(slot, value)? {
+            let ty = ctx.load_value_to_result(value)?;
+            abi::emit_decref_if_refcounted(ctx.emitter, &ty);
+        }
         let source_ty = ctx.load_local_to_result(slot)?;
         let result_ty = ctx.value_php_type(value)?;
         if ctx.needs_borrowed_container_lease(slot, value)? {
@@ -468,7 +482,11 @@ fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resu
                 &format!("ldr w10, [{}, #-12]", array_reg)
             );
             ctx.emitter.instruction("cmp w10, #1");                             // does anything besides the cell own it?
-            ctx.emitter.instruction(&format!("b.ls {}", unique));               // a sole owner is mutated in place
+            let shared = ctx.next_label("consuming_split_shared");
+            ctx.emitter.instruction(&format!("b.hi {shared}"));                 // another owner needs the split
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_leave");
+            abi::emit_jump(ctx.emitter, &unique);
+            ctx.emitter.label(&shared);
         }
         crate::codegen::platform::Arch::X86_64 => {
             ctx.emitter.instruction(                                            // a null array is already unique
@@ -488,7 +506,11 @@ fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resu
                 &format!("mov r10d, DWORD PTR [{} - 12]", array_reg)
             );
             ctx.emitter.instruction("cmp r10d, 1");                             // does anything besides the cell own it?
-            ctx.emitter.instruction(&format!("jbe {}", unique));                // a sole owner is mutated in place
+            let shared = ctx.next_label("consuming_split_shared");
+            ctx.emitter.instruction(&format!("ja {shared}"));                   // another owner needs the split
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_leave");
+            abi::emit_jump(ctx.emitter, &unique);
+            ctx.emitter.label(&shared);
         }
     }
     Ok(unique)

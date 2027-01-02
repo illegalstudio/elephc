@@ -231,6 +231,16 @@ macro_rules! impl_collection_call_ops {
         property: &str,
         value: RuntimeCellHandle,
     ) -> Result<(), EvalStatus> {
+        self.property_set_bytes(object, property.as_bytes(), value)
+    }
+
+    /// Writes a property named by raw bytes through the generated user helper.
+    fn property_set_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+        value: RuntimeCellHandle,
+    ) -> Result<(), EvalStatus> {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
         let ok = unsafe {
             __elephc_eval_value_property_set(

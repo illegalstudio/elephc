@@ -108,14 +108,32 @@ fn eval_source_call_argument(
     context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
-    if modes.persistent_native_reference(argument.name(), position) {
-        if let EvalExpr::LoadVar(name) = argument.value() {
+    if let EvalExpr::LoadVar(name) = argument.value() {
+        if modes.persistent_native_reference(argument.name(), position)
+            || (modes.by_reference(argument.name(), position)
+                && holds_array(name, context, scope, values)?)
+        {
             if let Some(reference) = eval_persistent_variable_reference(name, context, scope, values)? {
                 return Ok((reference.borrowed(), Some(EvalReferenceTarget::Cell { cell: reference.borrowed() })));
             }
         }
     }
     eval_call_arg_value_with_mode(argument.value(), modes.by_reference(argument.name(), position), context, scope, values)
+}
+
+/// Reports an array variable a by-reference parameter can bind as a reference up front.
+///
+/// The call's owner of the argument would otherwise be taken on the array itself, which then
+/// looks shared to the callee: a pointer past the end, at any depth, would rewind.
+fn holds_array(
+    name: &str, context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    if !values.supports_persistent_references() { return Ok(false); }
+    match scope_entry(context, scope, name).filter(|entry| entry.flags().is_visible()) {
+        Some(entry) => values.is_array_like(entry.cell()),
+        None => Ok(false),
+    }
 }
 
 /// Resolves a reference receiver once and retires metadata belonging only to an intermediate hop.

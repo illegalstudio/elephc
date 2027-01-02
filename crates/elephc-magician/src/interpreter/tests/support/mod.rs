@@ -73,6 +73,8 @@ pub(super) struct FakeOps {
     pub(super) native_callable_cells: std::collections::HashSet<usize>,
     /// Independent fake storage history for automatic associative-array indices.
     pub(super) array_next_indices: HashMap<usize, i64>,
+    /// Fake internal array pointers keyed by array cell.
+    pub(super) array_cursors: HashMap<usize, usize>,
     pub(super) references: HashMap<usize, RuntimeCellHandle>,
     /// Physical source tags of native reference markers, separate from their slot addresses.
     pub(super) invoker_marker_source_tags: HashMap<usize, u64>,

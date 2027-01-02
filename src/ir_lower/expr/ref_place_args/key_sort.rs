@@ -44,7 +44,8 @@ pub(super) fn lower_key_sort_ref_place_call(
 ) -> Option<LoweredValue> {
     let sort = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
         "ksort" => ArrayKeySort::Ascending,
-        "krsort" => ArrayKeySort::Descending,
+        // A value sort permutes the keys whatever its direction, so it always promotes.
+        "krsort" | "asort" | "arsort" => ArrayKeySort::Descending,
         _ => return None,
     };
     let plan = plan_key_sort_args(sig, args)?;

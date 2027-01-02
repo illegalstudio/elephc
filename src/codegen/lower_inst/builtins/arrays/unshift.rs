@@ -82,7 +82,7 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
         receiver.reload_local_value(ctx, array)?;
         // A reference-cell load borrows the stored array. Keep a separate helper owner so the
         // consuming COW split and the subsequent store-back each retire their own reference.
-        if matches!(receiver, ReceiverPlace::RefCell(_)) {
+        if matches!(receiver, ReceiverPlace::RefCell(_) | ReceiverPlace::Local(_)) {
             receiver.prepare_consuming_storeback(ctx, array)?;
         }
         ensure_unique_array_unshift_source(ctx, array)?;

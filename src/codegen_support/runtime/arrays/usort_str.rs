@@ -7,14 +7,14 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::arrays`.
 //!
 //! Key details:
-//! - The algorithm is the shared stable `O(n log n)` merge sort (`__rt_merge_sort`), matching
-//!   PHP 8's stable `usort()` ordering for elements the comparator reports equal.
+//! - The sort is `__rt_usort_zend`: PHP's `zend_sort()` comparison schedule, with equal
+//!   elements kept in their original order.
 //! - The comparator ABI mirrors a PHP function of two string parameters: on AArch64 `x0`/`x1`
 //!   carry the left pointer/length, `x2`/`x3` the right pointer/length, and `x4` the optional
 //!   capture environment; on x86_64 the same values land in `rdi`/`rsi`, `rdx`/`rcx`, and `r8`.
 //!   The integer result is read from `x0`/`rax`.
 //! - Slots are permuted in place at the end, so string payload ownership stays with the array
-//!   and no refcount traffic is needed; a comparator that throws leaves the array untouched.
+//!   and no refcount traffic is needed.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -40,7 +40,7 @@ pub fn emit_usort_str(emitter: &mut Emitter) {
             emitter.instruction("mov x1, x6");                                  // x1 = payload size in bytes
             emitter.instruction("mov x2, #16");                                 // element size in bytes
             abi::emit_symbol_address(emitter, "x3", "__rt_msort_cmp_user_str");
-            emitter.instruction("b __rt_merge_sort");                           // tail-call the shared stable merge sort
+            emitter.instruction("b __rt_usort_zend");                           // tail-call the Zend-schedule user sort
         }
         Arch::X86_64 => {
             emitter.instruction("mov r8, rdi");                                 // user comparator address for the thunk
@@ -51,7 +51,7 @@ pub fn emit_usort_str(emitter: &mut Emitter) {
             emitter.instruction("add rdi, 24");                                 // rdi = first payload slot, past the array header
             emitter.instruction("mov edx, 16");                                 // element size in bytes
             abi::emit_symbol_address(emitter, "rcx", "__rt_msort_cmp_user_str");
-            emitter.instruction("jmp __rt_merge_sort");                         // tail-jump into the shared stable merge sort
+            emitter.instruction("jmp __rt_usort_zend");                         // tail-jump into the Zend-schedule user sort
         }
     }
 

@@ -571,6 +571,15 @@ pub(super) fn write_back_method_array_element_ref_target(
         eval_new_array_for_index(index, values)?
     };
     let array = values.array_set(array, index, value)?;
+    // The element is written in place in PHP, so the array keeps its internal pointer.
+    let source = scope_entry(context, scope, array_name)
+        .filter(|entry| entry.flags().is_visible())
+        .map(|entry| entry.cell());
+    if let Some(source) = source {
+        if values.is_array_like(source)? {
+            builtins::carry_array_pointer(source, array, None, values)?;
+        }
+    }
     for replaced in set_scope_cell(context, scope, array_name.to_string(), array, ownership, values)? {
         values.release(replaced)?;
     }
@@ -597,6 +606,9 @@ pub(super) fn write_back_method_nested_array_element_ref_target(
         };
         with_eval_value_lease(array, context, values, |array, context, values| {
             let array = values.array_set(array, index, value)?;
+            if values.is_array_like(current)? {
+                builtins::carry_array_pointer(current, array, None, values)?;
+            }
             write_back_method_ref_target(array_target, array, context, values)
         })
     })

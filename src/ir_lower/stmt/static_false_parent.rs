@@ -103,7 +103,7 @@ pub(super) fn read_update_leaf(
     ctx.builder.position_at_end(read);
     let value = lower_array_access_from_lowered_receiver(ctx, parent, key, expr);
     let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
-    ctx.store_call_argument_local(&selected, owned, PhpType::Mixed, Some(span));
+    ctx.store_local(&selected, owned, PhpType::Mixed, Some(span));
     if owned.value != value.value && ctx.value_is_owning_temporary(value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
@@ -112,7 +112,7 @@ pub(super) fn read_update_leaf(
     ctx.restore_initialized_slots(initialized);
     let null = lower_expr(ctx, &Expr::new(ExprKind::Null, span));
     let null = ctx.box_value_as_mixed(null, PhpType::Mixed, Some(span));
-    ctx.store_call_argument_local(&selected, null, PhpType::Mixed, Some(span));
+    ctx.store_local(&selected, null, PhpType::Mixed, Some(span));
     branch_to(ctx, done);
     ctx.builder.position_at_end(done);
     let value = ctx.load_local(&selected, Some(span));

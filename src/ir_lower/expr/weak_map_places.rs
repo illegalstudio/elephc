@@ -68,13 +68,13 @@ pub(crate) fn lower_weak_map_incdec_stmt(
         );
         ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
         let captured = crate::ir_lower::ownership::copy_assignment_value(ctx, borrowed, Some(span));
-        ctx.store_call_argument_local(old, captured, ty, Some(span));
+        ctx.store_local(old, captured, ty, Some(span));
     }
     let result = lower_inc_dec(ctx, name, increment, false, value);
     if let Some((_, new)) = captures {
         let captured = crate::ir_lower::ownership::acquire_if_refcounted(ctx, result, Some(span));
         let ty = ctx.builder.value_php_type(captured.value);
-        ctx.store_call_argument_local(new, captured, ty, Some(span));
+        ctx.store_local(new, captured, ty, Some(span));
     }
     if ctx.value_needs_release_after_use(result) {
         crate::ir_lower::ownership::release_if_owned(ctx, result, Some(span));
