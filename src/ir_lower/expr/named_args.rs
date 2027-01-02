@@ -520,20 +520,25 @@ fn lower_planned_source_arg_value(
     } else {
         // A regular parameter shapes its literal argument as a positional one does: a null-only
         // literal bound to `array<ptr<T>|null>` keeps pointer storage.
-        let param = plan
+        let source = plan
             .source_values
             .iter()
-            .find(|source| source.source_index() == source_index)
+            .find(|source| source.source_index() == source_index);
+        let param = source
             .and_then(|source| source.param_idx())
             .and_then(|param_index| {
                 let (_, param_ty) = sig.params.get(param_index)?;
-                Some((param_ty.clone(), super::integer_destinations::parameter_is_source_typed(sig, param_index)))
+                Some((param_index, param_ty.clone(), super::integer_destinations::parameter_is_source_typed(sig, param_index)))
             });
         match param {
-            Some((param_ty, source_typed)) => {
-                lower_expr_for_parameter(
+            Some((param_index, param_ty, source_typed)) => {
+                let lowered = lower_expr_for_parameter(
                     ctx, &plan.source_args[source_index], &param_ty, source_typed,
-                ).value
+                );
+                // A recorded runtime string/float for `int`/`float` is boxed for its guard.
+                let expr = source.expect("a parameter source has a planned value").expr();
+                super::scalar_param_guards::box_recorded_guard_argument(ctx, sig, param_index, lowered, expr)
+                    .value
             }
             None => lower_call_source_arg(ctx, &plan.source_args[source_index]),
         }

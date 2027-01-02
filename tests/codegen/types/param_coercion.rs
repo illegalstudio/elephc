@@ -10,8 +10,10 @@
 //! - Every expected value is verbatim `LC_ALL=C php` 8.4.20 stdout.
 //! - `$argc` keeps an argument runtime-valued so the binding is exercised on a real value
 //!   rather than being decided by AST constant folding.
-//! - The bindings elephc deliberately refuses (lossy or non-numeric conversions, which PHP
-//!   signals with a runtime `Deprecated:` notice or `TypeError`) are pinned in
+//! - A runtime string or float bound to `int`/`float` is boxed and converted by the call
+//!   boundary's scalar guard, which raises PHP's `Deprecated:` notice or `TypeError`.
+//! - The literal bindings elephc refuses (lossy or non-numeric constants, which PHP signals
+//!   with a runtime `Deprecated:` notice or `TypeError`) are pinned in
 //!   `tests/error_tests/type_system.rs`.
 
 use crate::support::*;
@@ -169,4 +171,57 @@ fn test_strict_union_argument_statement_keeps_guard() {
         "#,
     );
     assert_eq!(out, "TypeError\n");
+}
+
+/// Verifies a runtime numeric string or float binds to `int`/`float` parameters of functions,
+/// methods, named arguments and `call_user_func*()` callbacks in coercive mode (issue #2819).
+#[test]
+fn test_runtime_numeric_scalars_bind_to_numeric_parameters() {
+    let out = compile_and_run(
+        r#"<?php
+        function take(int $n): string { return "take " . $n; }
+        function tf(float $f) { return $f; }
+        class C {
+            public function m(int $i) { return $i * 2; }
+            public static function s(float $f) { return $f; }
+        }
+        $s = "4" . ($argc - 1);
+        $g = 3.0 * $argc;
+        echo take($s), " ", tf($s), " ", take($g), " ", take(n: $s), "\n";
+        echo (new C)->m($s), " ", C::s($s), "\n";
+        echo call_user_func('take', true), "\n";
+        echo call_user_func('take', 2.0), "\n";
+        $t = '3';
+        echo call_user_func('take', $t), "\n";
+        echo call_user_func_array('take', ['5']), "\n";
+        echo call_user_func(function (int $n) { return "closure " . $n; }, '3'), "\n";
+        echo call_user_func([new C, 'm'], $s), "\n";
+        "#,
+    );
+    assert_eq!(
+        out,
+        "take 40 40 take 3 take 40\n80 40\ntake 1\ntake 2\ntake 3\ntake 5\nclosure 3\n80\n"
+    );
+}
+
+/// Verifies a runtime non-numeric string at an `int` parameter throws PHP's `TypeError`, and a
+/// fractional runtime float binds after PHP's precision deprecation.
+#[test]
+fn test_runtime_numeric_binding_raises_type_error_and_deprecation() {
+    let out = compile_and_run_capture(
+        r#"<?php
+        function ti(int $i) { return $i; }
+        $bad = "x" . $argc;
+        try { ti($bad); } catch (TypeError $e) { echo get_class($e), "\n"; }
+        try { call_user_func('ti', $bad); } catch (TypeError $e) { echo get_class($e), "\n"; }
+        $f = 5.5 * $argc;
+        echo ti($f), "\n";
+        "#,
+    );
+    assert_eq!(out.stdout, "TypeError\nTypeError\n5\n");
+    assert!(
+        out.stderr.contains("Deprecated: Implicit conversion from float 5.5 to int loses precision"),
+        "{}",
+        out.stderr
+    );
 }

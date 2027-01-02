@@ -170,6 +170,18 @@ pub(crate) fn runtime_scalar_guard_needed(declared: &PhpType, actual: &PhpType, 
     }
 }
 
+/// Returns whether a runtime `actual` scalar bound to the declared `int`/`float` parameter is
+/// boxed and converted by the call boundary's scalar guard, as a `mixed` argument is.
+///
+/// Literals are decided statically by `classify_numeric_binding`; this covers the variables and
+/// expressions it leaves to run time.
+pub(crate) fn numeric_param_checked_from_box(expected: &PhpType, actual: &PhpType) -> bool {
+    matches!(
+        (expected, actual),
+        (PhpType::Int, PhpType::Str | PhpType::Float) | (PhpType::Float, PhpType::Str)
+    )
+}
+
 /// Returns whether a property type can be written back from a boxed by-reference result.
 ///
 /// Shared by the checker that authorizes a property place and the EIR rewrite that narrows
