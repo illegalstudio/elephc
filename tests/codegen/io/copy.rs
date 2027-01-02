@@ -115,3 +115,28 @@ copy(missing1): Failed to open stream: No such file or directory\n16777216"
     let peak: usize = peak.and_then(|bytes| bytes.parse().ok()).expect("the heap checker's peak");
     assert!(peak < 1024 * 1024, "{}", output.stderr);
 }
+
+/// Verifies that the source is closed when the destination does not open and the warning handler
+/// throws, in compiled code and inside `eval()`.
+#[test]
+fn test_copy_closes_the_source_when_the_handler_throws() {
+    let out = compile_and_run(
+        r#"<?php
+file_put_contents("src", "data");
+set_error_handler(function ($n, $m) { throw new Exception($m); });
+$open = count(scandir("/dev/fd"));
+for ($i = 0; $i < 5; $i++) {
+    try { copy("src", "missing/dest"); } catch (Exception $e) { echo "."; }
+}
+echo count(scandir("/dev/fd")) - $open;
+for ($i = 0; $i < 5; $i++) {
+    try { eval('copy("src", "missing/dest");'); } catch (Exception $e) { echo "."; }
+}
+echo count(scandir("/dev/fd")) - $open, $e->getMessage();
+"#,
+    );
+    assert_eq!(
+        out,
+        ".....0.....0copy(missing/dest): Failed to open stream: No such file or directory"
+    );
+}

@@ -134,7 +134,11 @@ fn eval_copy_result(
     let mut options = std::fs::OpenOptions::new();
     let mut target = match options.write(true).create(true).truncate(true).mode(0o666).open(&target) {
         Ok(file) => file,
-        Err(error) => return eval_copy_not_opened(to, &error, values),
+        Err(error) => {
+            // A warning handler that throws unwinds past this frame without running its drops.
+            drop(source);
+            return eval_copy_not_opened(to, &error, values);
+        }
     };
     let copied = std::io::copy(&mut source, &mut target).is_ok();
     values.bool_value(copied)
