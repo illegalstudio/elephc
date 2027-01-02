@@ -607,9 +607,11 @@ pub(crate) fn is_pointer_element_indexed_array(ty: &PhpType) -> bool {
 }
 
 /// Returns the type a value of a declared type is boxed into `mixed` as: its codegen type, except
-/// that a `?ptr<T>` keeps its union, so address 0 boxes as PHP null instead of the integer 0.
+/// that a `?ptr<T>` keeps its union, so address 0 boxes as PHP null instead of the integer 0, and
+/// a resource keeps its declared type, so it boxes with runtime tag 9 instead of the integer tag
+/// its codegen representation (a bare payload word) would otherwise produce.
 pub(crate) fn mixed_box_php_type(php_type: &PhpType) -> PhpType {
-    if is_nullable_pointer_type(php_type) {
+    if is_nullable_pointer_type(php_type) || matches!(php_type, PhpType::Resource(_)) {
         php_type.clone()
     } else {
         php_type.codegen_repr()

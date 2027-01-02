@@ -438,3 +438,55 @@ echo n(null), "|", n(0), "|", n(-3), "\n";
     );
     assert_eq!(out, "n----------|-iSN-------|-iSN-------\n");
 }
+
+/// A resource held in a variable keeps its tag (9) when it moves into a `mixed` argument
+/// container through a run-time callable name, `call_user_func()` with a run-time name, or
+/// `array_map()` (#3222). Direct calls, a `mixed` user parameter and a first-class callable
+/// already kept it; expected output captured from `php -n` 8.5.10 (no arguments, so `$argc > 0` picks `is_resource`).
+#[test]
+fn test_resource_keeps_its_tag_through_runtime_callable_names_and_array_map() {
+    let out = compile_and_run(
+        r#"<?php
+$c = stream_context_create();
+$f = $argc > 0 ? "is_resource" : "is_int";
+var_dump($f($c));
+$g = "is_resource";
+var_dump($g($c));
+var_dump(call_user_func($f, $c));
+var_dump(array_map("is_resource", [$c])[0]);
+var_dump(array_map("gettype", [$c])[0]);
+$a = [$c];
+var_dump(array_map("is_resource", $a)[0]);
+$m = [];
+$m[] = $c;
+var_dump(is_resource($m[0]), gettype($m[0]));
+$h = ["k" => $c];
+var_dump(is_resource($h["k"]));
+function m(mixed $x) { var_dump(is_resource($x)); }
+m($c);
+$fcc = is_resource(...);
+var_dump($fcc($c));
+var_dump(call_user_func("is_resource", $c));
+var_dump(is_resource($c), get_resource_type($c));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+bool(true)
+bool(true)
+bool(true)
+string(8) "resource"
+bool(true)
+bool(true)
+string(8) "resource"
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+string(14) "stream-context"
+"#
+    );
+}
+
