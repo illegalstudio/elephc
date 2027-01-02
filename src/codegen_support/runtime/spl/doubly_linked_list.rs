@@ -380,7 +380,9 @@ fn emit_iterator_mode_aarch64(emitter: &mut Emitter) {
 /// Emits `__rt_spl_dll_serialize_array` on ARM64: receiver in x0. Copies internal storage
 /// items into a new array with retained Mixed cells, boxes iterator flags and both arrays,
 /// and returns a boxed Mixed array (tag 4) containing [boxed flags, boxed items array,
-/// boxed empty properties array] for high-level serialization.
+/// boxed empty properties array] for high-level serialization. Boxing retains each array
+/// payload, so this function releases its own ref on both arrays after boxing; otherwise
+/// the state array's teardown leaves each payload at refcount 1 and leaks it.
 fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_serialize_array");
     emitter.instruction("sub sp, sp, #112");                                    // reserve serialization arrays, boxes, and cursor spills
@@ -423,17 +425,22 @@ fn emit_serialize_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, xzr");                                         // array mixed payload uses one word
     emitter.instruction("bl __rt_mixed_from_value");                            // box serialized items array
     emitter.instruction("str x0, [sp, #40]");                                   // save boxed dllist value
+    emitter.instruction("ldr x0, [sp, #24]");                                    // reload items array pointer
+    emitter.instruction("bl __rt_decref_any");                                   // release this function's own ref (the box retains its own)
     emitter.instruction("mov x0, #0");                                          // empty properties array capacity
     emitter.instruction("mov x1, #8");                                          // properties array stores boxed Mixed slots
     emitter.instruction("bl __rt_array_new");                                   // allocate empty serialized properties array
     emitter.instruction("ldr x9, [x0, #-8]");                                   // load properties array packed kind word
     emitter.instruction("orr x9, x9, #0x700");                                  // stamp properties as boxed Mixed slots
     emitter.instruction("str x9, [x0, #-8]");                                   // persist properties Mixed value_type tag
+    emitter.instruction("str x0, [sp, #64]");                                   // save properties array pointer
     emitter.instruction("mov x1, x0");                                          // pass properties array pointer as mixed payload
     emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
     emitter.instruction("mov x2, xzr");                                         // array mixed payload uses one word
     emitter.instruction("bl __rt_mixed_from_value");                            // box empty properties array
     emitter.instruction("str x0, [sp, #48]");                                   // save boxed properties value
+    emitter.instruction("ldr x0, [sp, #64]");                                    // reload properties array pointer
+    emitter.instruction("bl __rt_decref_any");                                   // release this function's own ref (the box retains its own)
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload receiver for iterator flags
     emitter.instruction(&format!("ldr x1, [x9, #{}]", SPL_DLL_ITER_MODE_OFFSET)); // load iterator mode flags
     emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
@@ -1609,7 +1616,9 @@ fn emit_iterator_mode_x86_64(emitter: &mut Emitter) {
 /// Emits `__rt_spl_dll_serialize_array` on x86_64: receiver in rdi. Copies internal storage
 /// items into a new array with retained Mixed cells, boxes iterator flags and both arrays,
 /// and returns a boxed Mixed array (tag 4) containing [boxed flags, boxed items array,
-/// boxed empty properties array] for high-level serialization.
+/// boxed empty properties array] for high-level serialization. Boxing retains each array
+/// payload, so this function releases its own ref on both arrays after boxing; otherwise
+/// the state array's teardown leaves each payload at refcount 1 and leaks it.
 fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_serialize_array");
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for serialization
@@ -1649,17 +1658,24 @@ fn emit_serialize_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rsi, rsi");                                        // array mixed payload uses one word
     emitter.instruction("call __rt_mixed_from_value");                          // box serialized items array
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save boxed dllist value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the box …
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                       // … and take the items array pointer from its payload word
+    emitter.instruction("call __rt_decref_any");                                 // release this function's own ref (the box retains its own)
     emitter.instruction("xor edi, edi");                                        // empty properties array capacity
     emitter.instruction("mov rsi, 8");                                          // properties array stores boxed Mixed slots
     emitter.instruction("call __rt_array_new");                                 // allocate empty serialized properties array
     emitter.instruction("mov r9, QWORD PTR [rax - 8]");                         // load properties array packed kind word
     emitter.instruction("or r9, 0x700");                                        // stamp properties as boxed Mixed slots
     emitter.instruction("mov QWORD PTR [rax - 8], r9");                         // persist properties Mixed value_type tag
+    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save properties array pointer
     emitter.instruction("mov rdi, rax");                                        // pass properties array pointer as mixed payload
     emitter.instruction("mov rax, 4");                                          // runtime tag 4 = indexed array
     emitter.instruction("xor rsi, rsi");                                        // array mixed payload uses one word
     emitter.instruction("call __rt_mixed_from_value");                          // box empty properties array
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save boxed properties value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // reload the box …
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                       // … and take the properties array pointer from its payload word
+    emitter.instruction("call __rt_decref_any");                                 // release this function's own ref (the box retains its own)
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload receiver for iterator flags
     emitter.instruction(&format!("mov rdi, QWORD PTR [r9 + {}]", SPL_DLL_ITER_MODE_OFFSET)); // load iterator mode flags
     emitter.instruction("xor esi, esi");                                        // integer mixed payload uses one word

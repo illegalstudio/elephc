@@ -560,6 +560,42 @@ echo is_null($round[1]) ? "null" : "value";
     );
 }
 
+/// Serializing an SPL list via the `__serialize` intrinsic boxes the items and properties arrays;
+/// the state array's teardown must release those payloads, not leak one ref each.
+/// Regression for #3316.
+#[test]
+fn test_spl_dll_serialize_unserialize_heap_is_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$list = new SplDoublyLinkedList();
+$list->push(1);
+$list->push(2);
+$copy = unserialize(serialize($list));
+echo count($copy), "\n";
+unset($copy, $list);
+
+$empty = new SplDoublyLinkedList();
+$s = serialize($empty);
+unset($s, $empty);
+
+$stack = new SplStack();
+$stack->push(1);
+$stackCopy = unserialize(serialize($stack));
+echo count($stackCopy), "\n";
+unset($stackCopy, $stack);
+
+$queue = new SplQueue();
+$queue->enqueue("x");
+$queueCopy = unserialize(serialize($queue));
+echo $queueCopy->dequeue(), "\n";
+unset($queueCopy, $queue);
+echo "done\n";
+"#,
+    );
+    assert_eq!(out.stdout, "2\n1\nx\ndone\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 // Tests SplFixedArray __serialize, __unserialize, and fromArray with both preserve-keys
 // (default) and non-preserving (packed) modes, verifying correct null-slot handling and
 // size computation.
