@@ -254,7 +254,7 @@ expect_builtin_arity_error!(
 expect_builtin_arity_error!(
     test_error_nl2br_wrong_args,
     "<?php nl2br();",
-    "nl2br() takes exactly 1 argument"
+    "nl2br() takes 1 or 2 arguments"
 );
 
 // Tests wordwrap() arity error when called with too many arguments (accepts 1 to 4).
@@ -279,11 +279,12 @@ expect_builtin_arity_error!(
 );
 
 // Tests htmlentities() arity error when called with no arguments. htmlentities()
-// accepts optional `$flags` and `$encoding` arguments, so the message reports 1 to 3 args.
+// accepts optional `$flags`, `$encoding` and `$double_encode` arguments, so the message
+// reports 1 to 4 args.
 expect_builtin_arity_error!(
     test_error_htmlentities_wrong_args,
     "<?php htmlentities();",
-    "htmlentities() takes 1 to 3 arguments"
+    "htmlentities() takes 1 to 4 arguments"
 );
 
 // Tests html_entity_decode() arity error when called with no arguments.

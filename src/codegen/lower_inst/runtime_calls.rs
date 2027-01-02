@@ -821,7 +821,6 @@ fn unary_string_symbol(runtime: UnaryStringRuntime) -> &'static str {
         UnaryStringRuntime::BinToHex => "__rt_bin2hex",
         UnaryStringRuntime::HexToBin => "__rt_hex2bin",
         UnaryStringRuntime::HtmlEntityDecode => "__rt_html_entity_decode",
-        UnaryStringRuntime::NlToBr => "__rt_nl2br",
         UnaryStringRuntime::QuoteMeta => "__rt_quotemeta",
         UnaryStringRuntime::QuotedPrintableEncode => "__rt_quoted_printable_encode",
         UnaryStringRuntime::RawUrlDecode => "__rt_rawurldecode",

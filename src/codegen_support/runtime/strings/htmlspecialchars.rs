@@ -20,7 +20,8 @@ use crate::codegen_support::platform::Arch;
 /// `&` → `&amp;`, `"` → `&quot;`, `'` → `&#039;`, `<` → `&lt;`, `>` → `&gt;`.
 ///
 /// # ABI (ARM64)
-/// - **Input**: `x1` = source string pointer, `x2` = source byte length, `x3` = `ENT_*` flags
+/// - **Input**: `x1` = source string pointer, `x2` = source byte length, `x3` = `ENT_*` flags,
+///   `x4` = `$double_encode` as 0 or 1
 /// - **Output**: `x1` = result pointer, `x2` = result byte length
 /// - Reserves the worst-case `6 * len` expansion through `__rt_concat_reserve` (concat scratch
 ///   while it fits, owned heap storage otherwise) and finishes through `__rt_concat_publish`.
@@ -31,7 +32,9 @@ use crate::codegen_support::platform::Arch;
 /// # PHP compatibility
 /// `"` is escaped only when `ENT_COMPAT` (2) is set and `'` only when `ENT_HTML_QUOTE_SINGLE`
 /// (1) is set, so `ENT_NOQUOTES` leaves both literal. The single quote is `&#039;` under
-/// `ENT_HTML401` and `&apos;` under `ENT_XML1`, `ENT_XHTML` and `ENT_HTML5` (#645).
+/// `ENT_HTML401` and `&apos;` under `ENT_XML1`, `ENT_XHTML` and `ENT_HTML5` (#645). Without
+/// `$double_encode`, `__rt_html_entity_length` decides whether an `&` starts an entity, which
+/// is then copied unchanged.
 pub fn emit_htmlspecialchars(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_htmlspecialchars_linux_x86_64(emitter);
@@ -43,11 +46,11 @@ pub fn emit_htmlspecialchars(emitter: &mut Emitter) {
     emitter.label_global("__rt_htmlspecialchars");
 
     // -- reserve the worst-case six-bytes-per-input-byte entity expansion before writing anything --
-    emitter.instruction("sub sp, sp, #48");                                     // allocate spill space for the borrowed source string and the flags
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across the reservation call
-    emitter.instruction("add x29, sp, #32");                                    // establish the htmlspecialchars helper frame pointer
+    emitter.instruction("sub sp, sp, #80");                                     // allocate the source, option and cursor spill slots
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address across the helper calls
+    emitter.instruction("add x29, sp, #64");                                    // establish the htmlspecialchars helper frame pointer
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length across the reservation call
-    emitter.instruction("str x3, [sp, #16]");                                   // save the ENT_* flags across the reservation call
+    emitter.instruction("stp x3, x4, [sp, #16]");                               // save the ENT_* flags and $double_encode across the calls
     emitter.instruction("mov x9, #6");                                          // worst-case entity expansion factor (`&quot;` / `&#039;`)
     emitter.instruction("umulh x10, x2, x9");                                   // capture the high half of the 6 * length product
     emitter.instruction("cbnz x10, __rt_htmlsc_size_overflow");                 // reject a wrapped size instead of reserving a too-small destination
@@ -91,6 +94,28 @@ pub fn emit_htmlspecialchars(emitter: &mut Emitter) {
 
     // -- &amp; (5 bytes: &, a, m, p, ;) --
     emitter.label("__rt_htmlsc_amp");
+    emitter.instruction("ldr x13, [sp, #24]");                                  // is $double_encode set?
+    emitter.instruction("cbnz x13, __rt_htmlsc_amp_encode");                    // yes: every ampersand is encoded
+    // -- keep the entity this ampersand starts, if it is one --
+    emitter.instruction("stp x1, x9, [sp, #32]");                               // save the source and destination cursors
+    emitter.instruction("stp x10, x11, [sp, #48]");                             // save the result start and the remaining byte count
+    emitter.instruction("mov x0, x1");                                          // the text after the ampersand
+    emitter.instruction("mov x1, x11");                                         // its length
+    emitter.instruction("ldr x2, [sp, #16]");                                   // the ENT_* flags choose the entity names
+    emitter.instruction("bl __rt_html_entity_length");                          // x0 = entity length after the ampersand, or 0
+    emitter.instruction("ldp x1, x9, [sp, #32]");                               // restore the source and destination cursors
+    emitter.instruction("ldp x10, x11, [sp, #48]");                             // restore the result start and the remaining byte count
+    emitter.instruction("ldr x14, [sp, #16]");                                  // restore the ENT_* flags for the quote decisions
+    emitter.instruction("cbz x0, __rt_htmlsc_amp_encode");                      // not an entity: encode the ampersand
+    emitter.instruction("sub x11, x11, x0");                                    // the entity is consumed
+    emitter.instruction("mov w12, #38");                                        // start with its '&'
+    emitter.label("__rt_htmlsc_entity_byte");
+    emitter.instruction("strb w12, [x9], #1");                                  // copy one byte of the entity
+    emitter.instruction("cbz x0, __rt_htmlsc_loop");                            // the ';' was copied: go on after it
+    emitter.instruction("ldrb w12, [x1], #1");                                  // load the next entity byte
+    emitter.instruction("sub x0, x0, #1");                                      // count it
+    emitter.instruction("b __rt_htmlsc_entity_byte");                           // store it
+    emitter.label("__rt_htmlsc_amp_encode");
     emitter.instruction("mov w13, #38");                                        // '&'
     emitter.instruction("strb w13, [x9], #1");                                  // write '&'
     emitter.instruction("mov w13, #97");                                        // 'a'
@@ -183,8 +208,8 @@ pub fn emit_htmlspecialchars(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
     emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the htmlspecialchars helper frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the htmlspecialchars helper frame
     emitter.instruction("ret");                                                 // return
 
     // -- impossible result size: report the shared allocation-overflow fatal error --
@@ -198,7 +223,8 @@ pub fn emit_htmlspecialchars(emitter: &mut Emitter) {
 /// `&` → `&amp;`, `"` → `&quot;`, `'` → `&#039;`, `<` → `&lt;`, `>` → `&gt;`.
 ///
 /// # ABI (x86_64 System V)
-/// - **Input**: `rax` = source string pointer, `rdx` = source byte length, `rdi` = `ENT_*` flags
+/// - **Input**: `rax` = source string pointer, `rdx` = source byte length, `rdi` = `ENT_*` flags,
+///   `rsi` = `$double_encode` as 0 or 1
 /// - **Output**: `rax` = result pointer, `rdx` = result byte length
 /// - Reserves the worst-case `6 * len` expansion through `__rt_concat_reserve` and publishes the
 ///   written length through `__rt_concat_publish`, so long inputs use owned heap storage instead
@@ -211,10 +237,11 @@ fn emit_htmlspecialchars_linux_x86_64(emitter: &mut Emitter) {
     // -- reserve the worst-case six-bytes-per-input-byte entity expansion before writing anything --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer across the reservation and publish calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the borrowed source string
-    emitter.instruction("sub rsp, 32");                                         // reserve aligned spill slots for the source pointer and length
+    emitter.instruction("sub rsp, 64");                                         // reserve aligned source, option and cursor spill slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the borrowed source pointer across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the ENT_* flags across the reservation call
+    emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // save $double_encode across the reservation call
     emitter.instruction("imul rax, rdx, 6");                                    // compute the worst-case escaped result size as 6 * source length
     emitter.instruction("jo __rt_htmlsc_size_overflow_linux_x86_64");           // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the escaped result
@@ -246,6 +273,36 @@ fn emit_htmlspecialchars_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_htmlsc_loop_linux_x86_64");                   // continue escaping the remaining source bytes until the input string is exhausted
 
     emitter.label("__rt_htmlsc_amp_linux_x86_64");
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 0");                         // is $double_encode set?
+    emitter.instruction("jne __rt_htmlsc_amp_encode_linux_x86_64");             // yes: every ampersand is encoded
+    // -- keep the entity this ampersand starts, if it is one --
+    emitter.instruction("mov QWORD PTR [rbp - 40], rsi");                       // save the source cursor
+    emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // save the destination cursor
+    emitter.instruction("mov QWORD PTR [rbp - 56], r8");                        // save the result start
+    emitter.instruction("mov QWORD PTR [rbp - 64], rcx");                       // save the remaining byte count
+    emitter.instruction("mov rdi, rsi");                                        // the text after the ampersand
+    emitter.instruction("mov rsi, rcx");                                        // its length
+    emitter.instruction("mov rdx, r9");                                         // the ENT_* flags choose the entity names
+    emitter.instruction("call __rt_html_entity_length");                        // rax = entity length after the ampersand, or 0
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // restore the source cursor
+    emitter.instruction("mov r11, QWORD PTR [rbp - 48]");                       // restore the destination cursor
+    emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // restore the result start
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // restore the remaining byte count
+    emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // restore the ENT_* flags for the quote decisions
+    emitter.instruction("test rax, rax");                                       // does the ampersand start an entity?
+    emitter.instruction("jz __rt_htmlsc_amp_encode_linux_x86_64");              // no: encode it
+    emitter.instruction("sub rcx, rax");                                        // the entity is consumed
+    emitter.instruction("mov dl, 38");                                          // start with its '&'
+    emitter.label("__rt_htmlsc_entity_byte_linux_x86_64");
+    emitter.instruction("mov BYTE PTR [r11], dl");                              // copy one byte of the entity
+    emitter.instruction("add r11, 1");                                          // advance the destination cursor
+    emitter.instruction("test rax, rax");                                       // was that the ';'?
+    emitter.instruction("jz __rt_htmlsc_loop_linux_x86_64");                    // yes: go on after the entity
+    emitter.instruction("mov dl, BYTE PTR [rsi]");                              // load the next entity byte
+    emitter.instruction("add rsi, 1");                                          // advance the source cursor
+    emitter.instruction("sub rax, 1");                                          // count it
+    emitter.instruction("jmp __rt_htmlsc_entity_byte_linux_x86_64");            // store it
+    emitter.label("__rt_htmlsc_amp_encode_linux_x86_64");
     emitter.instruction("mov BYTE PTR [r11], 38");                              // write '&' as the first byte of the `&amp;` entity expansion
     emitter.instruction("add r11, 1");                                          // advance the concat-buffer destination cursor after emitting the first byte of `&amp;`
     emitter.instruction("mov BYTE PTR [r11], 97");                              // write 'a' as the second byte of the `&amp;` entity expansion
@@ -336,7 +393,7 @@ fn emit_htmlspecialchars_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, r11");                                        // copy the final destination cursor before computing the escaped string length
     emitter.instruction("sub rdx, r8");                                         // compute the escaped string length as dest_end - dest_start for the returned x86_64 string value
     emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("add rsp, 32");                                         // release the htmlspecialchars spill slots before returning the escaped string
+    emitter.instruction("add rsp, 64");                                         // release the htmlspecialchars spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the escaped string
     emitter.instruction("ret");                                                 // return the escaped string in the standard x86_64 string result registers
 

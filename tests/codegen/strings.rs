@@ -60,6 +60,8 @@ mod interpolation_and_hashes;
 mod misc;
 #[path = "strings/standard_functions.rs"]
 mod standard_functions;
+#[path = "strings/html_encode_options.rs"]
+mod html_encode_options;
 #[path = "strings/standard_native_forms.rs"]
 mod standard_native_forms;
 #[path = "strings/transient_string_ownership.rs"]

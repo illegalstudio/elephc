@@ -32,7 +32,8 @@ pub(in crate::interpreter) fn eval_builtin_htmlentities(
 pub(in crate::interpreter) fn eval_htmlentities_result(
     value: RuntimeCellHandle,
     flags: i64,
+    double_encode: bool,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::htmlspecialchars::eval_htmlspecialchars_result(value, flags, values)
+    super::htmlspecialchars::eval_htmlspecialchars_result(value, flags, double_encode, values)
 }

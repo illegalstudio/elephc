@@ -544,28 +544,7 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::Hex2Bin => one_arg(evaluated_args, values, eval_hex2bin_result),
-            Self::HtmlEntity => {
-                // htmlspecialchars/htmlentities accept optional flags/encoding args; the
-                // flags select quote handling like the compiled helper, the encoding is unused.
-                let (value, flags) = match (name, evaluated_args) {
-                    (_, [value]) => (*value, None),
-                    ("htmlspecialchars" | "htmlentities", [value, flags])
-                    | ("htmlspecialchars" | "htmlentities", [value, flags, _]) => {
-                        (*value, Some(*flags))
-                    }
-                    _ => return Err(EvalStatus::RuntimeFatal),
-                };
-                let flags = match flags {
-                    Some(flags) => eval_int_value(flags, values)?,
-                    None => ENT_DEFAULT_FLAGS,
-                };
-                match name {
-                    "html_entity_decode" => eval_html_entity_decode_result(value, values),
-                    "htmlentities" => eval_htmlentities_result(value, flags, values),
-                    "htmlspecialchars" => eval_htmlspecialchars_result(value, flags, values),
-                    _ => Err(EvalStatus::RuntimeFatal),
-                }
-            }
+            Self::HtmlEntity => eval_html_entity_values(name, evaluated_args, values),
             Self::Intdiv => two_args(evaluated_args, values, eval_intdiv_result),
             Self::JsonDecode => eval_json_decode_values_result(evaluated_args, context, values),
             Self::JsonEncode => eval_json_encode_values_result(evaluated_args, context, values),

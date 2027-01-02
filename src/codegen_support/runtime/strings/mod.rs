@@ -116,6 +116,7 @@ mod inet_pton;
 mod ip2long;
 mod long2ip;
 mod htmlspecialchars;
+mod html_entity_length;
 mod html_entity_decode;
 mod strip_tags;
 mod urlencode;
@@ -361,6 +362,8 @@ pub use ip2long::emit_ip2long;
 pub use long2ip::emit_long2ip;
 /// Emit long-to-IP address conversion.
 pub use htmlspecialchars::emit_htmlspecialchars;
+/// Emit the entity check behind `htmlspecialchars(..., double_encode: false)`.
+pub use html_entity_length::{emit_html_entity_length, html_entity_alias_table};
 /// Emit HTML special characters escaping.
 pub use html_entity_decode::emit_html_entity_decode;
 /// Emit PHP `strip_tags()` helper.

@@ -158,6 +158,9 @@ pub(super) fn lower(
         RuntimeFnId::Htmlspecialchars => Some({
             crate::codegen::lower_inst::builtins::strings::lower_html_escape(ctx, inst, "htmlspecialchars")
         }),
+        RuntimeFnId::Nl2br => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_nl2br(ctx, inst)
+        }),
         RuntimeFnId::Implode | RuntimeFnId::Join => Some({
             crate::codegen::lower_inst::builtins::strings::lower_implode(ctx, inst, target.as_eir())
         }),

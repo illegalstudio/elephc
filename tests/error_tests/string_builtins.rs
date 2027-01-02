@@ -436,13 +436,13 @@ fn test_error_sha1_wrong_args() {
 }
 
 /// Verifies that `htmlspecialchars()` with no arguments produces the correct arity error.
-/// htmlspecialchars() accepts optional `$flags` and `$encoding` arguments, so the message
-/// reports 1 to 3 args.
+/// htmlspecialchars() accepts optional `$flags`, `$encoding` and `$double_encode` arguments, so
+/// the message reports 1 to 4 args.
 #[test]
 fn test_error_htmlspecialchars_wrong_args() {
     expect_error(
         "<?php htmlspecialchars();",
-        "htmlspecialchars() takes 1 to 3 arguments",
+        "htmlspecialchars() takes 1 to 4 arguments",
     );
 }
 
