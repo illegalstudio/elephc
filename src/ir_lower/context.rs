@@ -6763,6 +6763,17 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         self.store_local(&name, lowered, php_type, span);
         true
     }
+
+    /// Resolves the operand back to its variable and emits an ordinary load of it.
+    fn reload_operand_local(
+        &mut self,
+        operand: ValueId,
+        span: Option<Span>,
+    ) -> Option<crate::builtins::semantics::LoweredBuiltinValue> {
+        let name = self.operand_local_name(operand)?;
+        let value = self.load_local(&name, span).value;
+        Some(crate::builtins::semantics::LoweredBuiltinValue { value })
+    }
 }
 
 impl LoweringContext<'_, '_> {

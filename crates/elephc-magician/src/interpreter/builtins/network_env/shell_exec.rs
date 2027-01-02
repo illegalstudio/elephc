@@ -52,9 +52,5 @@ pub(in crate::interpreter) fn eval_shell_exec_outcome_result(
             values.warning(&format!("shell_exec(): Unable to start process: {error}"))?;
             values.bool_value(false)
         }
-        EvalShellOutcome::OutputFailed(error) => {
-            values.warning(&format!("shell_exec(): Unable to collect process output: {error}"))?;
-            values.bool_value(false)
-        }
     }
 }

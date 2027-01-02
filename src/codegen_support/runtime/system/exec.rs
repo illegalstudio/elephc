@@ -1,6 +1,6 @@
 //! Purpose:
-//! Emits `__rt_exec` and `__rt_exec_release`: the command runner behind `exec()`, `system()`
-//! and `passthru()`.
+//! Emits `__rt_exec`, `__rt_exec_output` and `__rt_exec_release`: the command runner behind
+//! `exec()`, `system()` and `passthru()`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::system`.
@@ -90,9 +90,10 @@ const ENDED_BLOCK: usize = STATUS + 16 + STRBUF_SIZE;
 const RECORD: usize = ENDED_BLOCK + abi::CALL_OPERAND_OWNER_RECORD_BYTES;
 const FRAME: usize = (RECORD + 16).next_multiple_of(16);
 
-/// Emits both helpers; `web` selects the bridge's `popen()` and flushes the response.
+/// Emits the three helpers; `web` selects the bridge's `popen()` and flushes the response.
 pub fn emit_exec(emitter: &mut Emitter, web: bool) {
     emit_release(emitter);
+    emit_output_array(emitter);
     emit_runner(emitter, web);
 }
 
@@ -212,7 +213,12 @@ fn emit_runner(emitter: &mut Emitter, web: bool) {
     a.store(ret, PIPE);
     a.load(t0, START);
     a.store(t0, WRITE);
-    emit_output_array(&mut a);
+    a.load(t0, MODE);
+    a.bri(Cond::Ne, t0, EXEC_COLLECT_LINES, "array_ready");
+    a.load(descriptor, EXISTING);
+    a.call("__rt_exec_output");
+    a.store(ret, ARRAY);
+    a.label("array_ready");
     a.load(descriptor, PIPE);
     a.bri(Cond::Eq, descriptor, 0, "refused");
     a.e.bl_c("fileno");
@@ -387,40 +393,45 @@ fn emit_runner(emitter: &mut Emitter, web: bool) {
     abi::emit_return(a.e);
 }
 
-/// Starts `$output` when lines are collected: a cell sharing the caller's array, which the
-/// first append separates, or an empty array for any other value.
-fn emit_output_array(a: &mut Asm<'_>) {
-    let [t0, t1, t2, t3, ..] = a.t;
+/// Emits `__rt_exec_output(output)`, which answers the owned cell `$output` starts from: one that
+/// shares the array the borrowed cell holds, which the first append separates, or one with an
+/// empty array for any other value.
+fn emit_output_array(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: exec_output ---");
+    emitter.label_global("__rt_exec_output");
+    abi::emit_frame_prologue(emitter, 32);
+    let mut a = Asm::new(emitter, "__rt_exec_output");
+    let [t0, t1, t2, ..] = a.t;
     let ret = a.ret;
-    a.load(t0, MODE);
-    a.bri(Cond::Ne, t0, EXEC_COLLECT_LINES, "array_ready");
-    a.load(ret, EXISTING);
-    a.bri(Cond::Eq, ret, 0, "array_new");
+    let argument = a.arg(0);
+    a.mov(ret, argument);
+    a.bri(Cond::Eq, ret, 0, "new");
     a.call("__rt_mixed_unbox");
     let [tag, payload, _] = a.unboxed;
     a.mov(t0, tag);
     a.mov(t1, payload);
-    a.bri(Cond::Eq, t0, 4, "array_payload");
-    a.bri(Cond::Ne, t0, 5, "array_new");
-    a.label("array_payload");
-    a.bri(Cond::Eq, t1, 0, "array_new");
+    a.bri(Cond::Eq, t0, 4, "payload");
+    a.bri(Cond::Ne, t0, 5, "new");
+    a.label("payload");
+    a.bri(Cond::Eq, t1, 0, "new");
     a.li(t2, NULL_SENTINEL);
-    a.br(Cond::Eq, t1, t2, "array_new");
-    a.mov(t3, t0);
+    a.br(Cond::Eq, t1, t2, "new");
     let [kind, low, high] = a.boxed;
     a.mov(low, t1);
     a.li(high, 0);
-    a.mov(kind, t3);
+    a.mov(kind, t0);
     a.call("__rt_mixed_from_value");
-    a.store(ret, ARRAY);
-    a.jmp("array_ready");
-    a.label("array_new");
-    box_constant(a, 8);
-    a.store(ret, ARRAY);
-    let cell = a.arg(0);
-    a.load(cell, ARRAY);
+    a.jmp("done");
+    a.label("new");
+    box_constant(&mut a, 8);
+    a.store(ret, 8);
+    a.load(argument, 8);
     a.call("__rt_mixed_cell_autovivify_array");
-    a.label("array_ready");
+    a.load(ret, 8);
+    a.label("done");
+    abi::emit_frame_restore(a.e, 32);
+    abi::emit_return(a.e);
 }
 
 /// Drops the white space `isspace()` knows from the end of the last line: a space and the
@@ -472,7 +483,7 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Every target emits both helpers, and the web build starts the command through the
+    /// Every target emits the helpers, and the web build starts the command through the
     /// bridge's wrapper and flushes the response.
     #[test]
     fn exec_helpers_are_emitted_for_every_target() {
@@ -481,7 +492,7 @@ mod tests {
                 let mut emitter = Emitter::new(Target::parse(name).unwrap());
                 emit_exec(&mut emitter, web);
                 let assembly = emitter.output();
-                for label in ["__rt_exec:", "__rt_exec_release:"] {
+                for label in ["__rt_exec:", "__rt_exec_output:", "__rt_exec_release:"] {
                     assert!(assembly.contains(label), "{name}: {label}");
                 }
                 assert_eq!(assembly.contains("elephc_web_application_popen"), web, "{name}");

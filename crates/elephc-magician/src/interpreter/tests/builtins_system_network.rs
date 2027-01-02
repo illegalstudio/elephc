@@ -1045,21 +1045,6 @@ fn a_failed_spawn_reports_false_rather_than_an_empty_command() {
     }
 }
 
-/// Reports collection failures separately from launch failures without inventing empty output.
-#[test]
-fn a_failed_process_output_collection_reports_its_original_error() {
-    for name in ["exec", "shell_exec", "system", "passthru"] {
-        let mut values = FakeOps::default();
-        let error = std::io::Error::from_raw_os_error(libc::ECHILD);
-        let expected_warning = format!("{name}(): Unable to collect process output: {error}");
-        let (result, status) = process_outcome(name, EvalShellOutcome::OutputFailed(error), &mut values);
-        assert!(matches!(status, None | Some(-1)));
-        assert_eq!(values.get(result), FakeValue::Bool(false));
-        assert_eq!(values.warnings, [expected_warning]);
-        assert!(values.output.is_empty());
-    }
-}
-
 /// NEGATIVE CONTROL for the test above, and the one that makes it meaningful: a command that
 /// genuinely RAN and printed nothing keeps every answer it always had. Without this, a fix
 /// that simply reported `false` whenever the output was empty would pass the regression test

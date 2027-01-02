@@ -1058,6 +1058,9 @@ pub enum RuntimeFnId {
     AssertOptions,
     /// `exec($command)`, or the collecting form when the caller's `$output` is the second operand.
     Exec,
+    /// The array a collecting `exec()` starts from: the one `$output` holds, or an empty one.
+    /// Refuses an empty command first, as php does before it touches `$output`.
+    ExecOutputInit,
     /// The `$output` array of the last collecting `exec()` call, handed over once.
     ExecOutput,
     /// The exit status of the last `exec()`, `system()` or `passthru()` call.
@@ -1240,6 +1243,7 @@ impl RuntimeFnId {
             RuntimeFnId::GetoptSettle => Some((3, Some(3))),
             // The lowering assigns the outputs of a command, from `ExecOutput` and `ExecStatus`.
             RuntimeFnId::Exec => Some((1, Some(2))),
+            RuntimeFnId::ExecOutputInit => Some((2, Some(2))),
             RuntimeFnId::System | RuntimeFnId::Passthru => Some((1, Some(1))),
             RuntimeFnId::ExecOutput | RuntimeFnId::ExecStatus => Some((0, Some(0))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
@@ -2223,7 +2227,7 @@ impl RuntimeFnId {
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
             // The guard reads the boxed `$long_options` and throws a new `TypeError`.
-            RuntimeFnId::GetoptLongOptionsGuard => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::GetoptLongOptionsGuard | RuntimeFnId::ExecOutputInit => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::MAY_THROW.bits(),
@@ -4409,6 +4413,7 @@ impl RuntimeFnId {
                 // A command's last line and its collected lines are fresh cells. Fresh, and not
                 // an alias of `$output`: the array shares storage with it only by reference count.
                 | RuntimeFnId::Exec
+                | RuntimeFnId::ExecOutputInit
                 | RuntimeFnId::ExecOutput
                 | RuntimeFnId::System
                 | RuntimeFnId::Passthru
@@ -5281,6 +5286,7 @@ impl RuntimeFnId {
             RuntimeFnId::Assert => "assert",
             RuntimeFnId::AssertOptions => "assert_options",
             RuntimeFnId::Exec => "exec",
+            RuntimeFnId::ExecOutputInit => "__elephc_exec_output_init",
             RuntimeFnId::ExecOutput => "__elephc_exec_output",
             RuntimeFnId::ExecStatus => "__elephc_exec_status",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",

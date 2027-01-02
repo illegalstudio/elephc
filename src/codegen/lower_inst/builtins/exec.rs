@@ -17,7 +17,7 @@ use crate::codegen::{abi, CodegenIrError, Result};
 use crate::codegen_support::runtime::exec::{
     EXEC_COLLECT_LINES, EXEC_LAST_LINE, EXEC_OUTPUT, EXEC_PRINT_LINES, EXEC_RAW, EXEC_STATUS,
 };
-use crate::ir::Instruction;
+use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
 
 use super::super::exceptions::{emit_value_error_unless, ValueGuard};
@@ -45,6 +45,29 @@ pub(crate) fn lower_shell_exec(ctx: &mut FunctionContext<'_>, inst: &Instruction
     load_command(ctx, inst, "shell_exec")?;
     abi::emit_call_label(ctx.emitter, "__rt_shell_exec");
     store_if_result(ctx, inst)
+}
+
+/// Lowers the array `$output` starts from, after the check of the command.
+pub(crate) fn lower_exec_output_init(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::ensure_arg_count(inst, "exec", 2)?;
+    load_command(ctx, inst, "exec")?;
+    load_output(ctx, expect_operand(inst, 1)?)?;
+    let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let result = abi::int_result_reg(ctx.emitter);
+    if argument != result {
+        ctx.emitter.instruction(&format!("mov {argument}, {result}"));          // pass the value $output holds
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_exec_output");
+    store_if_result(ctx, inst)
+}
+
+/// Loads the boxed value of `$output` into the integer result register.
+fn load_output(ctx: &mut FunctionContext<'_>, output: ValueId) -> Result<()> {
+    let ty = ctx.load_value_to_result(output)?.codegen_repr();
+    if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
+        return Ok(());
+    }
+    Err(CodegenIrError::unsupported(format!("exec output of PHP type {ty:?}")))
 }
 
 /// Lowers the read of the collected lines: the boxed array the last `exec()` left, whose owner
@@ -88,12 +111,7 @@ fn lower_command(ctx: &mut FunctionContext<'_>, inst: &Instruction, name: &str, 
     abi::emit_push_reg_pair(ctx.emitter, pointer, length);
     let result = abi::int_result_reg(ctx.emitter);
     match inst.operands.get(1).copied() {
-        Some(output) => {
-            let ty = ctx.load_value_to_result(output)?.codegen_repr();
-            if !matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
-                return Err(CodegenIrError::unsupported(format!("{name} output of PHP type {ty:?}")));
-            }
-        }
+        Some(output) => load_output(ctx, output)?,
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
     let [command, size, kind, output] = [0, 1, 2, 3].map(|index| abi::int_arg_reg_name(target, index));

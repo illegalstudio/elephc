@@ -14,10 +14,13 @@
 //!   `lazy_check` leaves them uninferred, the checker types them after the call
 //!   (`effects::command_output_type`), and the lowering assigns them through
 //!   `store_operand_local`, which routes by storage kind.
-//! - `$output` is also read: php appends to the array the variable holds. Its boxed value is
-//!   the second operand of the runtime call, whose presence selects the collecting mode.
-//! - The runtime leaves both outputs in the program's data (`EXEC_OUTPUT`, `EXEC_STATUS`), and
-//!   two operations read them right after the call, before any PHP code runs.
+//! - `$output` is also read: php appends to the array the variable holds, and replaces any other
+//!   value by an empty array before the command starts, which can run a destructor. So the
+//!   lowering stores an array first, and passes the variable's new value as the second operand
+//!   of the runtime call, whose presence selects the collecting mode.
+//! - The runtime leaves both outputs in the program's data (`EXEC_OUTPUT`, `EXEC_STATUS`). Both
+//!   are read right after the call, before either assignment: an assignment releases the old
+//!   value, whose destructor may run a command of its own.
 //! - A property or array element is rejected at check time: PHP accepts them, but the
 //!   lowering has no way to write back into one.
 //! - A runtime-selected call (`array_map('exec', $commands)`) takes the command only.
@@ -86,19 +89,28 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     Ok(cx.checker.normalize_union_type(vec![PhpType::Str, PhpType::False]))
 }
 
-/// Runs the command, collecting its lines when `$output` was passed, then assigns the outputs.
+/// Makes `$output` an array, runs the command, reads what it left, then assigns the outputs.
 fn lower(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
 ) -> Result<LoweredBuiltinValue, BuiltinLoweringError> {
-    let output = passed_output(ctx, call, 1);
-    let mut operands = vec![call.operand(0)?];
-    operands.extend(output);
-    let line = emit_command(ctx, call, RuntimeFnId::Exec, operands);
-    if let Some(output) = output {
-        assign(ctx, call, output, RuntimeFnId::ExecOutput, PhpType::php_array())?;
+    let command = call.operand(0)?;
+    let Some(output) = passed_output(ctx, call, 1) else {
+        let line = emit_command(ctx, call, RuntimeFnId::Exec, vec![command]);
+        assign_result_code(ctx, call, 2)?;
+        return Ok(line);
+    };
+    let array = PhpType::php_array();
+    let started = emit_step(ctx, call, RuntimeFnId::ExecOutputInit, vec![command, output], array.clone());
+    store(ctx, call, output, started, array.clone())?;
+    let current = ctx.reload_operand_local(output, Some(call.span)).ok_or_else(|| not_a_variable(call))?;
+    let line = emit_command(ctx, call, RuntimeFnId::Exec, vec![command, current.value]);
+    let lines = emit_step(ctx, call, RuntimeFnId::ExecOutput, Vec::new(), array.clone());
+    let status = passed_output(ctx, call, 2).map(|target| (target, read_status(ctx, call)));
+    store(ctx, call, output, lines, array)?;
+    if let Some((target, status)) = status {
+        store(ctx, call, target, status, PhpType::Int)?;
     }
-    assign_result_code(ctx, call, 2)?;
     Ok(line)
 }
 
@@ -137,31 +149,46 @@ pub(super) fn assign_result_code(
     index: usize,
 ) -> Result<(), BuiltinLoweringError> {
     match passed_output(ctx, call, index) {
-        Some(target) => assign(ctx, call, target, RuntimeFnId::ExecStatus, PhpType::Int),
+        Some(target) => {
+            let status = read_status(ctx, call);
+            store(ctx, call, target, status, PhpType::Int)
+        }
         None => Ok(()),
     }
 }
 
-/// Reads what the last command left for one output and stores it into the caller's variable.
-fn assign(
+/// Emits the read of the last command's exit status.
+fn read_status(ctx: &mut dyn BuiltinLoweringContext, call: &NormalizedBuiltinCall<'_>) -> ValueId {
+    emit_step(ctx, call, RuntimeFnId::ExecStatus, Vec::new(), PhpType::Int)
+}
+
+/// Emits one of the operations around the command and returns its value.
+fn emit_step(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+    function: RuntimeFnId,
+    operands: Vec<ValueId>,
+    php_type: PhpType,
+) -> ValueId {
+    let target = RuntimeCallTarget::Function(function);
+    ctx.emit_runtime_call(target, operands, php_type, function.effects(), Some(call.span)).value
+}
+
+/// Stores a value into the variable an output operand was loaded from.
+fn store(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
     target: ValueId,
-    read: RuntimeFnId,
+    value: ValueId,
     php_type: PhpType,
 ) -> Result<(), BuiltinLoweringError> {
-    let value = ctx.emit_runtime_call(
-        RuntimeCallTarget::Function(read),
-        Vec::new(),
-        php_type.clone(),
-        read.effects(),
-        Some(call.span),
-    );
-    if ctx.store_operand_local(target, value.value, php_type, Some(call.span)) {
+    if ctx.store_operand_local(target, value, php_type, Some(call.span)) {
         return Ok(());
     }
-    Err(BuiltinLoweringError::new(format!(
-        "{}() outputs must be variables the lowering can store into",
-        call.name
-    )))
+    Err(not_a_variable(call))
+}
+
+/// The error for an output operand that names no variable, which the checker refuses first.
+fn not_a_variable(call: &NormalizedBuiltinCall<'_>) -> BuiltinLoweringError {
+    BuiltinLoweringError::new(format!("{}() outputs must be variables the lowering can store into", call.name))
 }

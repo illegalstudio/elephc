@@ -10,13 +10,13 @@
 //! Key details:
 //! - `$output` and `$result_code` are written back after the command ended, `$output` first, as
 //!   php-src does: passing one variable for both leaves the exit status in it.
-//! - Spawn failures and output failures remain distinct from successful empty output.
+//! - A command that could not be started remains distinct from one that printed nothing.
 //! - Only a failed spawn may be retried; a child that started is never executed again.
 //! - The command inherits stdin and stderr, as php's `popen()` child does.
 //! - The whole output is read before any of it is printed.
 
 use std::ffi::OsStr;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
@@ -31,8 +31,8 @@ eval_builtin! {
     values: NetworkEnv,
 }
 
-/// The exit status php reports when no process could be started.
-const EVAL_COMMAND_NOT_STARTED: i64 = -1;
+/// The exit status php reports when no process could be started or waited for.
+const EVAL_COMMAND_NO_STATUS: i64 = -1;
 
 /// Returns whether a builtin runs a command and writes its exit status back to the caller.
 pub(in crate::interpreter) fn eval_command_builtin_name(name: &str) -> bool {
@@ -55,7 +55,8 @@ pub(in crate::interpreter) fn eval_builtin_command_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _scope, values| {
+    let modes = CallArgumentModes::for_builtin(name);
+    with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |evaluated_args, context, _scope, values| {
         let (bound, _) =
             bind_evaluated_ref_builtin_args(eval_command_parameters(name), &evaluated_args, false)?;
         if bound.iter().skip(1).flatten().any(|output| output.ref_target.is_none()) {
@@ -108,14 +109,28 @@ fn eval_command_result(
     }
     let command = required_evaluated_ref_arg(bound, 0)?.value;
     let command = eval_shell_command_bytes(name, command, context, values)?;
-    let outcome = eval_shell_command_output(&command);
-    let (result, output, status) = eval_command_outcome_result(name, &command, outcome, values)?;
     let (lines, result_code) = match name {
         "exec" => (bound.get(1), bound.get(2)),
         _ => (None, bound.get(1)),
     };
-    if let Some(Some(EvaluatedCallArg { value, ref_target: Some(target), .. })) = lines {
-        let collected = eval_collect_lines(*value, &output, values)?;
+    let mut existing = None;
+    if let Some(Some(EvaluatedCallArg { value, ref_target: Some(target), evaluation_owner, .. })) = lines {
+        if matches!(values.type_tag(*value)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
+            existing = Some(*value);
+        } else {
+            // Any other value is replaced, and released, before the command starts, because that
+            // can run a destructor. The call's own hold on it must go too.
+            let empty = values.array_new(0)?;
+            eval_write_direct_ref_target(target, empty, context, values, Some(ScopeCellOwnership::Owned))?;
+            if let Some(owner) = evaluation_owner {
+                owner.release(context, values)?;
+            }
+        }
+    }
+    let outcome = eval_shell_command_output(&command);
+    let (result, output, status) = eval_command_outcome_result(name, &command, outcome, values)?;
+    if let Some(Some(EvaluatedCallArg { ref_target: Some(target), .. })) = lines {
+        let collected = eval_collect_lines(existing, &output, values)?;
         eval_write_direct_ref_target(target, collected, context, values, Some(ScopeCellOwnership::Owned))?;
     }
     if let Some(Some(EvaluatedCallArg { ref_target: Some(target), .. })) = result_code {
@@ -138,11 +153,7 @@ pub(in crate::interpreter) fn eval_command_outcome_result(
         EvalShellOutcome::SpawnFailed(_) => {
             let command = String::from_utf8_lossy(command);
             values.warning(&format!("{name}(): Unable to fork [{command}]"))?;
-            return Ok((values.bool_value(false)?, Vec::new(), EVAL_COMMAND_NOT_STARTED));
-        }
-        EvalShellOutcome::OutputFailed(error) => {
-            values.warning(&format!("{name}(): Unable to collect process output: {error}"))?;
-            return Ok((values.bool_value(false)?, Vec::new(), EVAL_COMMAND_NOT_STARTED));
+            return Ok((values.bool_value(false)?, Vec::new(), EVAL_COMMAND_NO_STATUS));
         }
     };
     if name != "exec" {
@@ -168,13 +179,13 @@ fn eval_output_lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Builds the new `$output`: the array it held, or an empty one, followed by the lines. An array
 /// whose next key is taken keeps its elements, because php ignores the failed insertion.
 fn eval_collect_lines(
-    existing: RuntimeCellHandle,
+    existing: Option<RuntimeCellHandle>,
     output: &[u8],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut collected = match values.type_tag(existing)? {
-        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => values.copy_array_value(existing)?,
-        _ => values.array_new(eval_output_lines(output).count())?,
+    let mut collected = match existing {
+        Some(array) => values.copy_array_value(array)?,
+        None => values.array_new(eval_output_lines(output).count())?,
     };
     for line in eval_output_lines(output) {
         let Some(index) = values.array_next_index(collected)? else {
@@ -189,15 +200,13 @@ fn eval_collect_lines(
     Ok(collected)
 }
 
-/// Distinguishes successful output from errors before and after a child starts.
+/// Distinguishes a command that ran from one that could not be started.
 pub(in crate::interpreter) enum EvalShellOutcome {
-    /// The command ran. These are its stdout bytes, which may legitimately be empty, and its
-    /// exit status as php reports it.
+    /// The command ran. These are the stdout bytes that could be read, which may legitimately be
+    /// none, and its exit status as php reports it.
     Ran(Vec<u8>, i64),
     /// The process could not be created, so the command never ran at all.
     SpawnFailed(std::io::Error),
-    /// The process started, but its output or exit status could not be collected.
-    OutputFailed(std::io::Error),
 }
 
 /// Reads a command argument, refusing an embedded NUL byte and an empty command like php.
@@ -215,6 +224,18 @@ pub(super) fn eval_shell_command_bytes(
         return eval_throw_builtin_value_error(&message, context, values);
     }
     Ok(command)
+}
+
+/// Reads a started command's output and waits for it. Like php, a read error ends the output and
+/// keeps what was read, and a wait that fails is the status -1.
+fn eval_collect_command(
+    mut stdout: impl Read,
+    wait: impl FnOnce() -> std::io::Result<ExitStatus>,
+) -> (Vec<u8>, i64) {
+    let mut output = Vec::new();
+    let _ = stdout.read_to_end(&mut output);
+    drop(stdout);
+    (output, wait().map_or(EVAL_COMMAND_NO_STATUS, eval_command_status))
 }
 
 /// Returns the status php reports: the exit code, or the raw wait status of a killed command.
@@ -239,8 +260,9 @@ pub(super) fn eval_shell_command_output(command: &[u8]) -> EvalShellOutcome {
                 .stderr(Stdio::inherit())
                 .spawn()
         },
-        |child| {
-            child.wait_with_output().map(|output| (output.stdout, eval_command_status(output.status)))
+        |mut child| {
+            let stdout = child.stdout.take().expect("the command's stdout is a pipe");
+            eval_collect_command(stdout, || child.wait())
         },
         std::thread::sleep,
     )
@@ -249,17 +271,15 @@ pub(super) fn eval_shell_command_output(command: &[u8]) -> EvalShellOutcome {
 /// Retries only transient spawn errors, with injectable operations for deterministic tests.
 fn eval_shell_run_with<Child>(
     mut spawn: impl FnMut() -> std::io::Result<Child>,
-    collect: impl FnOnce(Child) -> std::io::Result<(Vec<u8>, i64)>,
+    collect: impl FnOnce(Child) -> (Vec<u8>, i64),
     mut sleep: impl FnMut(Duration),
 ) -> EvalShellOutcome {
     let mut backoff = Duration::from_millis(1);
     for attempt in 1..=EVAL_SHELL_SPAWN_ATTEMPTS {
         match spawn() {
             Ok(child) => {
-                return match collect(child) {
-                    Ok((output, status)) => EvalShellOutcome::Ran(output, status),
-                    Err(error) => EvalShellOutcome::OutputFailed(error),
-                };
+                let (output, status) = collect(child);
+                return EvalShellOutcome::Ran(output, status);
             }
             Err(error) => {
                 if attempt == EVAL_SHELL_SPAWN_ATTEMPTS || !eval_shell_spawn_is_transient(&error) {
@@ -295,8 +315,11 @@ fn eval_echo_process_output(
 
 #[cfg(test)]
 mod tests {
-    use super::{eval_shell_run_with, eval_shell_spawn_is_transient, EvalShellOutcome};
+    use super::{
+        eval_collect_command, eval_shell_run_with, eval_shell_spawn_is_transient, EvalShellOutcome,
+    };
     use std::io::{Error, ErrorKind};
+    use std::os::unix::process::ExitStatusExt;
     use std::time::Duration;
 
     /// A shell launched from evaluated PHP receives the original callback signal mask.
@@ -331,7 +354,7 @@ mod tests {
             |child| {
                 assert_eq!(child, 42);
                 collected += 1;
-                Ok((b"once".to_vec(), 3))
+                (b"once".to_vec(), 3)
             },
             |delay| delays.push(delay),
         );
@@ -362,23 +385,25 @@ mod tests {
         }
     }
 
-    /// A transient-looking output error must never start a second child or sleep.
+    /// A read error ends the output: the bytes already read and the real status are kept, and a
+    /// wait that fails reports php's -1.
     #[test]
-    fn collecting_output_cannot_reexecute_a_started_command() {
-        for errno in [libc::EAGAIN, libc::ENOMEM, libc::ECHILD] {
-            let mut attempts = 0;
-            let outcome = eval_shell_run_with(
-                || {
-                    attempts += 1;
-                    Ok(())
-                },
-                |_| Err(Error::from_raw_os_error(errno)),
-                |_| panic!("output errors must not enter the spawn backoff"),
-            );
-            assert!(matches!(outcome, EvalShellOutcome::OutputFailed(error)
-                if error.raw_os_error() == Some(errno)));
-            assert_eq!(attempts, 1);
+    fn a_read_error_keeps_the_output_already_read() {
+        /// Yields its bytes once, then fails.
+        struct Broken(Option<&'static [u8]>);
+        impl std::io::Read for Broken {
+            /// Copies the pending bytes, or reports `EIO`.
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let bytes = self.0.take().ok_or_else(|| Error::from_raw_os_error(libc::EIO))?;
+                buffer[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            }
         }
+        let exited = std::process::ExitStatus::from_raw(7 << 8);
+        let collected = eval_collect_command(Broken(Some(b"partial")), || Ok(exited));
+        assert_eq!(collected, (b"partial".to_vec(), 7));
+        let unwaited = || Err(Error::from_raw_os_error(libc::ECHILD));
+        assert_eq!(eval_collect_command(Broken(Some(b"partial")), unwaited), (b"partial".to_vec(), -1));
     }
 
     /// The two errors a loaded kernel raises when it declines to create a process must be

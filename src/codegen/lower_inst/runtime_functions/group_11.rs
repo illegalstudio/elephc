@@ -43,6 +43,9 @@ pub(super) fn lower(
         RuntimeFnId::Exec => Some({
             crate::codegen::lower_inst::builtins::exec::lower_exec(ctx, inst)
         }),
+        RuntimeFnId::ExecOutputInit => Some({
+            crate::codegen::lower_inst::builtins::exec::lower_exec_output_init(ctx, inst)
+        }),
         RuntimeFnId::ExecOutput => Some({
             crate::codegen::lower_inst::builtins::exec::lower_exec_output(ctx, inst)
         }),

@@ -214,6 +214,40 @@ echo $caught, "\n";
     assert_eq!(out, "outernested9 1\nline\nrefused line\n");
 }
 
+/// The destructors of the values the outputs replace, compiled and inside `eval()`: the one of
+/// `$output` runs before the command and the one of `$result_code` after it, and a command that
+/// either runs does not change what the outer call reports.
+const REPLACED: &str = r###"
+class Runs {
+    public function __construct(private string $command) {}
+    public function __destruct() { exec($this->command, $inner); echo "ran ", json_encode($inner), "\n"; }
+}
+$lines = new Runs("echo made > made.txt; exit 9");
+$code = new Runs("echo inner; exit 8");
+echo exec("cat made.txt; exit 4", $lines, $code), "\n";
+echo json_encode([$lines, $code]), "\n";
+$lines = [new Runs("echo element; exit 7")];
+exec("echo next; exit 5", $lines, $code);
+echo count($lines), $lines[1], $code, "\n";
+unset($lines);
+"###;
+
+/// What [`REPLACED`] prints.
+const REPLACED_EXPECTED: &str = "ran []\nran [\"inner\"]\nmade\n[[\"made\"],4]\n2next5\nran [\"element\"]\n";
+
+/// Verifies when the replaced values are destroyed, and that both outputs survive it.
+#[test]
+fn test_core_exec_replaced_values() {
+    assert_eq!(run_clean(&format!("<?php{REPLACED}")), REPLACED_EXPECTED);
+}
+
+/// Verifies the same order inside `eval()`.
+#[test]
+fn test_core_exec_replaced_values_inside_eval() {
+    let source = format!("<?php\neval(<<<'CODE'{REPLACED}CODE);\n");
+    assert_eq!(run_clean(&source), REPLACED_EXPECTED);
+}
+
 /// Verifies the warning, the `false` and the status -1 when `popen()` cannot open a pipe, and
 /// that `$output` is still an array: the program runs itself again with few descriptors and opens
 /// files until none is left.
