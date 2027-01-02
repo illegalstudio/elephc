@@ -761,6 +761,16 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// `static` locals of this body whose storage is a managed reference cell, found by
     /// `static_local_references` before the body is lowered and fixed for every replay of it.
     pub(crate) referenced_static_locals: HashSet<String>,
+    /// Locals whose storage is boxed in the whole body because a store gives a shared scalar
+    /// storage another type (`boxed_storage`). Found by lowering the body and kept for every
+    /// later replay of it, so it is not part of a snapshot.
+    pub(crate) boxed_storage_locals: HashSet<String>,
+    /// Both names of every `=&` binding inside a loop of the body.
+    pub(crate) loop_aliased_locals: HashSet<String>,
+    /// Locals declared with a type, whose shared cell keeps that type.
+    pub(crate) typed_locals: HashSet<String>,
+    /// Aliased names whose `++` must keep an integer cell, found like `boxed_storage_locals`.
+    pub(crate) integer_cell_locals: HashSet<String>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -983,6 +993,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
             referenced_static_locals: HashSet::new(),
+            boxed_storage_locals: HashSet::new(),
+            loop_aliased_locals: HashSet::new(),
+            typed_locals: HashSet::new(),
+            integer_cell_locals: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -1665,7 +1679,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// slot back to `I64` wherever no access can observe the float, which is what keeps an
     /// ordinary counter loop as fast as it was.
     fn boxed_incdec_storage_type(&self, name: &str, php_type: PhpType) -> PhpType {
-        if self.is_final_mixed_local(name) {
+        if self.is_final_mixed_local(name) || self.needs_boxed_storage(name) {
             return PhpType::Mixed;
         }
         if !matches!(php_type.codegen_repr(), PhpType::Str) {
@@ -3209,6 +3223,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if reset_array_cursor {
             self.reset_array_pointer_cursor(name);
         }
+        let value = self.box_value_for_static_symbol(name, value, span);
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
         // A local bound to a `?int &$v` parameter keeps the caller-side tagged cell for the whole
@@ -3281,6 +3296,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             // A `string` local PHP's `++`/`--` can retype uses boxed Mixed storage from its
             // FIRST store, so no read of the slot is ever typed `Str` against boxed storage.
             self.boxed_incdec_storage_type(name, php_type)
+        } else if previous_kind == LocalKind::StaticLocal && self.needs_boxed_storage(name) {
+            PhpType::Mixed
         } else {
             php_type
         };

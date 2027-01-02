@@ -50,6 +50,7 @@ pub(super) fn bind_current(
     });
     let key_owner = key.as_ref().and_then(|(_, owner)| *owner);
     if by_ref {
+        ctx.refuse_typed_cell_for_static_alias(value_name, &foreach_ref_value_type(source), Some(span));
         // The backedge already carries a cell, while the first iteration can still be raw.
         ctx.mark_ref_bound_local(value_name);
     }

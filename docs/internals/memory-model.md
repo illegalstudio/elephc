@@ -2140,6 +2140,8 @@ The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the init
 
 A static that its function uses as a reference (`$r = &$n`, a by-reference argument or capture, `unset($n)`, …) needs storage that other names can share and that outlives each of them. Its symbol then holds one owning pointer to a managed reference cell with a boxed `Mixed` payload, and the variable is an ordinary local that every call binds to that cell with an owner of its own. `src/types/static_local_references.rs` selects these statics for both the type checker and EIR lowering. Program exit and the web request reset release the symbol's share of the cell.
 
+Every other static keeps its value inline in its symbol. The next call reads that value before any store of the current one, so the symbol's type must hold for every store of the body, not only for the initializer. The same is true of the cell two locals share after `$x = &$n`. After a body is lowered, `src/ir_lower/boxed_storage.rs` looks for a scalar static or shared cell that receives a value with another representation, and the body is lowered again with those locals boxed as `Mixed`. Cells the frame does not own (properties, array elements, typed by-reference parameters) and locals declared with a type keep their own storage. `src/types/checker/shared_scalar_storage.rs` types the same locals `mixed`, and `src/types/static_array_storage.rs` gives a static array `mixed` elements when it stores such a value.
+
 ### Static properties (`ClassName::$prop`)
 
 Static properties are class-scoped storage rather than object fields. During `emit_runtime_data_user()`, each effective declaring class property gets one 24-byte BSS slot:

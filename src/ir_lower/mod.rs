@@ -13,6 +13,7 @@
 mod array_pointer_scan;
 pub(crate) mod assert_resolvers;
 mod boxed_array_appends;
+mod boxed_storage;
 mod builtin_datetime;
 mod clone_overrides;
 mod closure_param_hints;

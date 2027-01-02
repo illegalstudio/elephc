@@ -124,18 +124,51 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
-    ctx.referenced_static_locals =
-        crate::types::static_local_references::referenced_static_locals(
+    let uses =
+        crate::types::static_local_references::scan_local_storage(
             crate::types::static_local_references::KnownCallees {
                 function_ref_params: &|name| {
                     ctx.functions.get(name).map(|sig| sig.ref_params.as_slice())
                 },
-                classes: ctx.classes,
+                method_takes_references: &|method| {
+                    super::static_local_references::checked_method_takes_references(method)
+                        .or_else(|| crate::types::static_local_references::method_takes_references(
+                            ctx.classes, method,
+                        ))
+                },
             },
             ctx.by_ref_return,
             &|name| ctx.has_local_slot(name),
             body,
         );
+    let mut mixed_arrays = crate::types::static_array_storage::mixed_static_arrays(&uses);
+    mixed_arrays.retain(|name| {
+        !uses.referenced_statics.contains(name) && !ctx.local_uses_global_storage(name)
+    });
+    ctx.boxed_storage_locals.extend(mixed_arrays);
+    ctx.loop_aliased_locals = uses.loop_aliases.iter().map(|name| name.to_string()).collect();
+    ctx.typed_locals = uses.typed_locals.iter().map(|name| name.to_string()).collect();
+    ctx.referenced_static_locals = uses.referenced_statics;
+    // A storage found to receive another type is boxed from its first access, which can give
+    // other stores a boxed value, so repeat until no store mismatches. Every round decides at
+    // least one more local.
+    let checkpoint = ctx.snapshot();
+    loop {
+        lower_body_once(ctx, body);
+        let mismatched = super::boxed_storage::mismatched_locals(ctx);
+        if mismatched.boxed.is_empty() && mismatched.integer_cells.is_empty() {
+            return;
+        }
+        ctx.boxed_storage_locals.extend(mismatched.boxed);
+        ctx.integer_cell_locals.extend(mismatched.integer_cells);
+        ctx.restore(checkpoint.clone());
+        ctx.int_seed_bindings.clear();
+        ctx.box_entry_parameters();
+    }
+}
+
+/// Lowers one body, replaying it while numeric loop facts change the storage of its locals.
+fn lower_body_once(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
     let scalar_force = loop_carried(ctx);

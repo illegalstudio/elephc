@@ -211,6 +211,10 @@ pub struct CheckResult {
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.
     pub native_defined_constants: HashSet<String>,
+    /// For each method name key, whether any checked class declares it with a by-reference
+    /// parameter. Recorded before unused classes are pruned, so lowering picks the storage of a
+    /// `static` from the same facts as the checker (`types::static_local_references`).
+    pub reference_methods: HashMap<String, bool>,
     pub global_env: TypeEnv,
     pub functions: HashMap<String, FunctionSig>,
     pub function_attribute_names: HashMap<String, Vec<String>>,

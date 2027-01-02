@@ -1,5 +1,6 @@
 //! Purpose:
-//! Finds the `static` locals whose persistent storage must be a PHP reference.
+//! Finds the `static` locals whose persistent storage must be a PHP reference, and the stores
+//! and `=&` bindings of each local of a body.
 //!
 //! Called from:
 //! - `types::checker::mixed_storage_scan`, before a body is checked, to widen their types.
@@ -13,14 +14,15 @@
 //! - The scan over-approximates. A name it reports without need only costs an indirection; one
 //!   it missed would lose writes, so every statement kind is listed and an unknown callee counts.
 //! - The checker and lowering share it so that a static with a reference cell is also typed for
-//!   values that a write through another name stored in it.
+//!   values that a write through another name stored in it. Unused classes are pruned between the
+//!   two, so lowering answers method lookups from facts recorded before that.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::names::php_symbol_key;
 use crate::parser::ast::{ArrayEntry, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::checker::loop_storage::visit_child_expressions;
-use crate::types::{ClassInfo, FunctionSig};
+use crate::types::ClassInfo;
 
 /// Call-shaped language constructs that read their operands without taking a reference.
 const READING_CONSTRUCTS: &[&str] = &["isset", "empty", "exit", "die"];
@@ -34,19 +36,79 @@ pub(crate) struct KnownCallees<'a> {
     /// The by-reference flags of a user function's parameters, or `None` when it is not known.
     /// A by-reference variadic parameter is the last flag.
     pub function_ref_params: &'a dyn Fn(&str) -> Option<&'a [bool]>,
-    pub classes: &'a HashMap<String, ClassInfo>,
+    /// Whether a method with this name key can take a reference to an argument, or `None` when
+    /// no known class declares one.
+    pub method_takes_references: &'a dyn Fn(&str) -> Option<bool>,
 }
 
-/// Returns the static locals of `body` that need a reference cell as persistent storage.
+/// A value a body stores in one of its locals, as far as its syntax tells.
+#[derive(Clone, Copy)]
+pub(crate) enum StoredValue<'a> {
+    /// The value of this expression.
+    Expr(&'a Expr),
+    /// The result of `++` or `--`.
+    IncDec,
+    /// An element, key or exception bound by a construct.
+    Bound,
+}
+
+/// What one scan of a body found.
+pub(crate) struct LocalStorageUses<'a> {
+    /// The static locals that need a reference cell as persistent storage.
+    pub referenced_statics: HashSet<String>,
+    /// Every store into a local by name, in source order.
+    pub stores: Vec<(&'a str, StoredValue<'a>)>,
+    /// The target and source of every `$target = &$source`.
+    pub aliases: Vec<(&'a str, &'a str)>,
+    /// Both names of every alias bound in a loop, whose next iteration reads them above it.
+    pub loop_aliases: HashSet<&'a str>,
+    /// The locals declared with a type (`int $n = 0;`), which every store must keep.
+    pub typed_locals: HashSet<&'a str>,
+    /// The name and initializer of every `static` declaration.
+    pub static_initializers: Vec<(&'a str, &'a Expr)>,
+    /// Every value written into an element of a local.
+    pub element_stores: Vec<(&'a str, &'a Expr)>,
+}
+
+/// Returns whether any class declares `method` with a by-reference parameter, or `None` when no
+/// class declares the method. `method` is a PHP symbol key.
+pub(crate) fn method_takes_references(
+    classes: &HashMap<String, ClassInfo>,
+    method: &str,
+) -> Option<bool> {
+    let mut declared = None;
+    for class in classes.values() {
+        for sig in [class.methods.get(method), class.static_methods.get(method)].into_iter().flatten() {
+            if sig.ref_params.contains(&true) {
+                return Some(true);
+            }
+            declared = Some(false);
+        }
+    }
+    declared
+}
+
+/// Records the answers of [`method_takes_references`] for every method of `classes`.
+pub(crate) fn reference_methods(classes: &HashMap<String, ClassInfo>) -> HashMap<String, bool> {
+    let mut methods = HashMap::new();
+    for class in classes.values() {
+        for (method, sig) in class.methods.iter().chain(&class.static_methods) {
+            *methods.entry(method.clone()).or_insert(false) |= sig.ref_params.contains(&true);
+        }
+    }
+    methods
+}
+
+/// Scans `body` for the statics that need a reference cell, the stores and the aliases.
 ///
 /// `by_ref_return` says that the body returns by reference, which can hand out any of them.
 /// `bound` names the variables that hold a value when the body starts, such as its parameters.
-pub(crate) fn referenced_static_locals<'a>(
-    callees: KnownCallees<'a>,
+pub(crate) fn scan_local_storage<'a, 'b>(
+    callees: KnownCallees<'b>,
     by_ref_return: bool,
-    bound: &dyn Fn(&str) -> bool,
+    bound: &'b dyn Fn(&str) -> bool,
     body: &'a [Stmt],
-) -> HashSet<String> {
+) -> LocalStorageUses<'a> {
     let mut scan = Scan {
         callees,
         bound,
@@ -55,8 +117,28 @@ pub(crate) fn referenced_static_locals<'a>(
         referenced: HashSet::new(),
         method_arguments: Vec::new(),
         scope_escape: by_ref_return,
+        stores: Vec::new(),
+        aliases: Vec::new(),
+        loop_depth: 0,
+        loop_aliases: HashSet::new(),
+        typed_locals: HashSet::new(),
+        static_initializers: Vec::new(),
+        element_stores: Vec::new(),
     };
     scan.block(body);
+    LocalStorageUses {
+        loop_aliases: std::mem::take(&mut scan.loop_aliases),
+        typed_locals: std::mem::take(&mut scan.typed_locals),
+        static_initializers: std::mem::take(&mut scan.static_initializers),
+        element_stores: std::mem::take(&mut scan.element_stores),
+        stores: std::mem::take(&mut scan.stores),
+        aliases: std::mem::take(&mut scan.aliases),
+        referenced_statics: referenced_statics(scan),
+    }
+}
+
+/// Resolves a finished walk to the static locals that need a reference cell.
+fn referenced_statics(mut scan: Scan<'_, '_>) -> HashSet<String> {
     if scan.scope_escape || scan.statics.is_empty() {
         return scan.statics;
     }
@@ -75,7 +157,7 @@ pub(crate) fn referenced_static_locals<'a>(
 
 /// Walk state: the names declared `static` and the names used as references so far.
 struct Scan<'a, 'b> {
-    callees: KnownCallees<'a>,
+    callees: KnownCallees<'b>,
     /// Whether a name holds a value when the body starts.
     bound: &'b dyn Fn(&str) -> bool,
     /// Names written so far, in source order.
@@ -86,6 +168,14 @@ struct Scan<'a, 'b> {
     method_arguments: Vec<(&'a str, &'a [Expr])>,
     /// Set when code this scan does not see can reach any local by name or by reference.
     scope_escape: bool,
+    stores: Vec<(&'a str, StoredValue<'a>)>,
+    aliases: Vec<(&'a str, &'a str)>,
+    /// The number of loops around the statement being walked.
+    loop_depth: usize,
+    loop_aliases: HashSet<&'a str>,
+    typed_locals: HashSet<&'a str>,
+    static_initializers: Vec<(&'a str, &'a Expr)>,
+    element_stores: Vec<(&'a str, &'a Expr)>,
 }
 
 impl<'a> Scan<'a, '_> {
@@ -109,15 +199,21 @@ impl<'a> Scan<'a, '_> {
                 if matches!(value.kind, ExprKind::Reference(_)) {
                     self.referenced.insert(name.clone());
                 }
-                self.assigned.insert(name);
+                if matches!(stmt.kind, StmtKind::TypedAssign { .. }) {
+                    self.typed_locals.insert(name);
+                }
+                self.store(name, StoredValue::Expr(value));
                 self.expr(value);
             }
             StmtKind::ListUnpack { vars, value } => {
-                self.assigned.extend(vars.iter().map(String::as_str));
+                for name in vars {
+                    self.store(name, StoredValue::Bound);
+                }
                 self.expr(value);
             }
             StmtKind::ArrayPush { array, value } => {
                 self.assigned.insert(array);
+                self.element_stores.push((array, value));
                 self.expr(value);
             }
             StmtKind::ConstDecl { value, .. }
@@ -125,6 +221,7 @@ impl<'a> Scan<'a, '_> {
             | StmtKind::StaticPropertyArrayPush { value, .. } => self.expr(value),
             StmtKind::ArrayAssign { array, index, value } => {
                 self.assigned.insert(array);
+                self.element_stores.push((array, value));
                 self.expr(index);
                 self.expr(value);
             }
@@ -133,6 +230,7 @@ impl<'a> Scan<'a, '_> {
                 self.expr(value);
             }
             StmtKind::NestedArrayAssign { target, value } => {
+                self.element_store(target, value);
                 self.expr(target);
                 self.expr(value);
             }
@@ -148,6 +246,9 @@ impl<'a> Scan<'a, '_> {
             }
             StmtKind::RefAssign { target, source } => {
                 self.referenced.insert(target.clone());
+                if let ExprKind::Variable(source) = &source.kind {
+                    self.alias(target, source);
+                }
                 self.reference(source);
                 self.expr(source);
             }
@@ -160,6 +261,7 @@ impl<'a> Scan<'a, '_> {
                 if !matches!(init.kind, ExprKind::BufferNew { .. }) {
                     self.statics.insert(name.clone());
                 }
+                self.static_initializers.push((name, init));
                 self.expr(init);
             }
             // `global $x` rebinds the name to the program's variable.
@@ -182,13 +284,16 @@ impl<'a> Scan<'a, '_> {
                 }
             }
             StmtKind::While { condition, body } | StmtKind::DoWhile { condition, body } => {
+                self.loop_depth += 1;
                 self.expr(condition);
                 self.block(body);
+                self.loop_depth -= 1;
             }
             StmtKind::For { init, condition, update, body } => {
                 if let Some(init) = init {
                     self.stmt(init);
                 }
+                self.loop_depth += 1;
                 if let Some(condition) = condition {
                     self.expr(condition);
                 }
@@ -196,16 +301,28 @@ impl<'a> Scan<'a, '_> {
                     self.stmt(update);
                 }
                 self.block(body);
+                self.loop_depth -= 1;
             }
             StmtKind::Foreach { array, key_var, value_var, value_by_ref, body } => {
-                self.assigned.extend(key_var.as_deref());
+                if let Some(key) = key_var {
+                    // `foreach ($a as $v => &$v)` rebinds the name before anything can read it.
+                    if *value_by_ref && key == value_var {
+                        self.assigned.insert(key);
+                    } else {
+                        self.store(key, StoredValue::Bound);
+                    }
+                }
                 self.assigned.insert(value_var);
-                if *value_by_ref {
+                if !*value_by_ref {
+                    self.store(value_var, StoredValue::Bound);
+                } else {
                     self.referenced.insert(value_var.clone());
                     self.reference(array);
                 }
                 self.expr(array);
+                self.loop_depth += 1;
                 self.block(body);
+                self.loop_depth -= 1;
             }
             StmtKind::Switch { subject, cases, default } => {
                 self.expr(subject);
@@ -220,6 +337,9 @@ impl<'a> Scan<'a, '_> {
             StmtKind::Try { try_body, catches, finally_body } => {
                 self.block(try_body);
                 for catch in catches {
+                    if let Some(name) = &catch.variable {
+                        self.store(name, StoredValue::Bound);
+                    }
                     self.block(&catch.body);
                 }
                 if let Some(body) = finally_body {
@@ -251,6 +371,27 @@ impl<'a> Scan<'a, '_> {
             | StmtKind::ExternFunctionDecl { .. }
             | StmtKind::ExternClassDecl { .. }
             | StmtKind::ExternGlobalDecl { .. } => {}
+        }
+    }
+
+    /// Records a store into the local `name`.
+    fn store(&mut self, name: &'a str, value: StoredValue<'a>) {
+        self.assigned.insert(name);
+        self.stores.push((name, value));
+    }
+
+    /// Records `$target = &$source`.
+    fn alias(&mut self, target: &'a str, source: &'a str) {
+        self.aliases.push((target, source));
+        if self.loop_depth > 0 {
+            self.loop_aliases.extend([target, source]);
+        }
+    }
+
+    /// Records a store into the place `target` as an element of the local it is rooted at.
+    fn element_store(&mut self, target: &'a Expr, value: &'a Expr) {
+        if let Some(name) = root_local(target) {
+            self.element_stores.push((name, value));
         }
     }
 
@@ -316,12 +457,23 @@ impl<'a> Scan<'a, '_> {
             ExprKind::Assignment { target, value, prelude, .. } => {
                 self.block(prelude);
                 if let ExprKind::Variable(name) = &target.kind {
-                    self.assigned.insert(name);
+                    self.store(name, StoredValue::Expr(value));
+                } else {
+                    self.element_store(target, value);
                 }
-                if matches!(value.kind, ExprKind::Reference(_)) {
+                if let ExprKind::Reference(source) = &value.kind {
+                    if let (ExprKind::Variable(target), ExprKind::Variable(source)) =
+                        (&target.kind, &source.kind)
+                    {
+                        self.alias(target, source);
+                    }
                     self.reference(target);
                 }
             }
+            ExprKind::PreIncrement(name)
+            | ExprKind::PostIncrement(name)
+            | ExprKind::PreDecrement(name)
+            | ExprKind::PostDecrement(name) => self.store(name, StoredValue::IncDec),
             ExprKind::Runtime(_) | ExprKind::IncludeValue { .. } => self.scope_escape = true,
             _ => {}
         }
@@ -373,18 +525,7 @@ impl<'a> Scan<'a, '_> {
     /// Returns whether any known method called `method` has a by-reference parameter, or a
     /// magic handler or an unknown class could receive the call instead.
     fn a_method_takes_references(&self, method: &str) -> bool {
-        let key = php_symbol_key(method);
-        let takes_references = |sig: &FunctionSig| sig.ref_params.iter().any(|by_ref| *by_ref);
-        let mut declared = false;
-        for class in self.callees.classes.values() {
-            for sig in [class.methods.get(&key), class.static_methods.get(&key)].into_iter().flatten() {
-                if takes_references(sig) {
-                    return true;
-                }
-                declared = true;
-            }
-        }
-        !declared
+        (self.callees.method_takes_references)(&php_symbol_key(method)).unwrap_or(true)
     }
 }
 

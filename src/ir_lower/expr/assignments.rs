@@ -952,11 +952,16 @@ pub(super) fn lower_inc_dec(
         .expect("integer inc/dec produces a value");
     let new = LoweredValue { value: new, ir_type: result_ir_type };
     // A declared `int` local binds an overflowed result like an `int` parameter instead of
-    // turning its slot into a float.
+    // turning its slot into a float. So does a name that shares such a local's cell.
+    let shares_integer_cell = ctx.integer_cell_locals.contains(name);
     let (new, result_php_type) = if boxed_result
-        && ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Int)
+        && (shares_integer_cell || ctx.declared_scalar_store(name, expr.span) == Some(PhpType::Int))
     {
-        let message = format!("Typed local ${name} expects int");
+        let message = if shares_integer_cell && !ctx.typed_locals.contains(name) {
+            format!("${name} is bound by reference to an integer and cannot become a float")
+        } else {
+            format!("Typed local ${name} expects int")
+        };
         let strict = crate::source::current_strict_types();
         let narrowed = super::narrow_to_typed_local_int(ctx, new, &message, strict, expr.span);
         (narrowed, PhpType::Int)
