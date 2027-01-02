@@ -423,6 +423,12 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
                 .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(value)),
         ),
+        ExprKind::PreIncrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostDecrement(name) => {
+            super::indexed_array_literals::step_literal_element_type(ctx, name, value)
+        }
         ExprKind::FunctionCall { name, .. } => {
             let canonical = name.as_str();
             if let Some(sig) = ctx.functions.get(canonical) {

@@ -84,6 +84,31 @@ assignment yields null and does not insert the leaf. Plain writes do not emit mi
 warnings while creating those parents. Abandoning only an intermediate plain-write parent
 still evaluates the remaining keys and returns the assigned value on private storage.
 
+### Reading a missing element
+
+A missing element reads as `null` with PHP's `Undefined array key` warning, which `@` silences.
+Arrays of `float` and `bool` keep their elements unboxed, and a missing one still reads as `null`
+wherever PHP can tell it from zero: as an argument, in `echo` and string conversions, in `===`,
+`match` and `??`, in an undeclared or nullable `return`, and through a local variable.
+
+```php
+<?php
+$prices = [1.5, 2.5];
+$price = @$prices[7];
+var_dump($price);      // NULL
+var_dump($prices[1]);  // float(2.5)
+```
+
+Known incompatibilities:
+
+- Arithmetic reads a missing float element as `0.0`, so `@$prices[7] + 1` is `float(1)` where PHP
+  gives `int(1)`.
+- A missing element stored directly in an array literal or appended with `[]=` is stored as zero or
+  `false`. Assign it to a variable first.
+- A missing `int` element returned by a function without a declared return type is `int(0)`.
+- A missing `bool` element tested directly as a condition can count as true. Compare it with
+  `=== true`.
+
 ## String arrays
 ```php
 <?php

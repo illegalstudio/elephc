@@ -301,6 +301,9 @@ fn check_assign_value_type(
     {
         checker.invalidate_local_flow_narrowing(name, env);
     }
+    if let Some(boxed) = checker.missing_element_store_type(name, value, span, env) {
+        ty = boxed;
+    }
     // A declared scalar local binds the stored value like a parameter and keeps its type.
     let binding = null_coalesce_default.is_none()
         .then(|| checker.declared_scalar_binding(name, env))
@@ -1381,6 +1384,7 @@ fn merge_local_assignment_type(
     }
     reject_strict_store_over_nulled_scalar(checker, name, ty, span, env)?;
     if let Some(existing) = env.get(name) {
+        checker.record_retyped_ref_capture(name, existing, ty);
         // A null store into an object-typed local widens it to the nullable union instead of
         // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
         // hid the null from every downstream flow join: a property read after the branch was

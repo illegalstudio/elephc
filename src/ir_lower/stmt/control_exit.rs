@@ -620,7 +620,9 @@ pub(super) fn lower_return_expr(ctx: &mut LoweringContext<'_, '_>, value_expr: &
             return lower_array_literal_with_expected_type(ctx, value_expr, *elem_ty);
         }
     }
-    lower_expr(ctx, value_expr)
+    let observed = !ctx.by_ref_return
+        && crate::types::null_reads::parameter_observes_null(&ctx.return_php_type);
+    crate::ir_lower::expr::lower_expr_observing_null(ctx, value_expr, observed)
 }
 
 /// Acquires the receiver when a method does `return $this`.

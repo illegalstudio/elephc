@@ -18,7 +18,7 @@ pub(super) fn lower_match(
     expr: &Expr,
 ) -> LoweredValue {
     let subject_span = subject.span;
-    let subject = lower_expr(ctx, subject);
+    let subject = lower_null_observed_expr(ctx, subject);
     let (subject, subject_owner) = root_owned_call_operand(ctx, subject, subject_span);
     let result_type = match_merge_result_type(ctx, arms, default, expr);
     let temp_name = ctx.declare_owned_hidden_temp(result_type.clone());

@@ -113,7 +113,8 @@ pub(super) fn lower_cast(ctx: &mut LoweringContext<'_, '_>, target: &CastType, i
     if matches!(target, CastType::Array) {
         return lower_array_cast(ctx, inner, expr);
     }
-    let value = lower_expr(ctx, inner);
+    let observed = crate::types::null_reads::cast_observes_null(target);
+    let value = lower_expr_observing_null(ctx, inner, observed);
     if matches!((target, &inner.kind), (CastType::Int, ExprKind::Variable(name))
         if ctx.implicit_int_local.as_ref() == Some(name))
     {

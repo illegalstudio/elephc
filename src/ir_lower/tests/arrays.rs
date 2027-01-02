@@ -1335,7 +1335,8 @@ fn class_method_inventory_does_not_expand_one_push_per_name() {
 /// Verifies indexed array access preserves string and float element metadata.
 /// The indices are runtime-unknown (`$argc`) so the accesses survive AST-level
 /// array-fact propagation, which folds constant-index reads of literal-backed
-/// locals before lowering.
+/// locals before lowering. The float read feeds arithmetic, because an echoed one is boxed to
+/// print a missing element as an empty string.
 #[test]
 fn indexed_array_access_uses_array_element_type() {
     let module = super::lower_source(
@@ -1343,7 +1344,7 @@ fn indexed_array_access_uses_array_element_type() {
 $strings = ["a", "b"];
 echo $strings[$argc];
 $floats = [1.5, 2.5];
-echo $floats[$argc];
+echo $floats[$argc] * 2.0;
 "#,
     );
     let text = print_module(&module);
