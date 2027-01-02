@@ -366,3 +366,34 @@ var_dump(spl_object_id(Pure::A) < spl_object_id(Pure::B));
 "#);
     assert_eq!(out, "A\nbool(true)\nBA\nbool(false)\n");
 }
+
+/// Reflection resolves defaults selected by an enum identity comparison (#2261).
+#[test]
+fn test_enum_property_defaults_reflection_enum_comparison() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; case B; }
+enum F { case A; }
+class K {
+    public int $i = E::A === E::A ? 1 : 2;
+    public int $j = E::A === E::B ? 1 : 2;
+    public bool $ne = E::A != E::B;
+    public bool $other = E::A !== F::A;
+    public bool $loose = E::B == E::B;
+}
+var_dump((new ReflectionProperty('K', 'i'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'j'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'ne'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'other'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'loose'))->getDefaultValue());
+$defaults = (new ReflectionClass('K'))->getDefaultProperties();
+var_dump($defaults['i'], $defaults['j']);
+$k = new K();
+var_dump($k->i, $k->j, $k->ne, $k->other, $k->loose);
+"#);
+    assert_eq!(
+        out,
+        "int(1)\nint(2)\nbool(true)\nbool(true)\nbool(true)\n\
+         int(1)\nint(2)\n\
+         int(1)\nint(2)\nbool(true)\nbool(true)\nbool(true)\n"
+    );
+}
