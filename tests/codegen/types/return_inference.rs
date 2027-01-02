@@ -680,6 +680,19 @@ var_dump(pick(2), pickMatch(2), pickCoalesce(2));
     );
 }
 
+/// An `int` base case in the default of `??` under a recursive self-call keeps its type:
+/// the `?string` left side must not narrow the whole return to `string` (#3378 review).
+#[test]
+fn test_coalesce_default_keeps_the_int_base_case_under_a_self_call() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function c(int $n, ?string $s) { return $s ?? ($n > 0 ? c($n - 1, null) : 7); }
+var_dump(c(2, null));
+"#,
+        "int(7)\n",
+    );
+}
+
 /// A returned self-call adds no type of its own beside a string base case, in a function, a
 /// method and a ternary. `ir_lower::tests` pins the unboxed storage.
 #[test]

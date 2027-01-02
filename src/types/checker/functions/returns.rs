@@ -799,21 +799,34 @@ impl Checker {
             | ExprKind::ShortTernary { value, default } => {
                 let value_self = self.expr_contains_call_to_current_body(value);
                 let default_self = self.expr_contains_call_to_current_body(default);
-                let ty = if default_self && !value_self {
-                    // `$v ?? self(...)`: the coalesced type is non-null($v) once the recursive
-                    // call returns the same type — do not let the placeholder widen it.
+                if value_self || default_self {
+                    // `$v ?? self(...)`: the coalesced value contributes non-null($v), and the
+                    // default is collected too — an `int` base case under the self-call must
+                    // not be folded into the narrow value type (#3378).
                     match self.infer_type(value, env) {
-                        Ok(value_ty) => Some(without_void(&value_ty)),
-                        Err(_) => recorded.or_else(|| self.infer_type(expr, env).ok()),
+                        Ok(value_ty) => returns.push(ReturnInfo {
+                            ty: without_void(&value_ty),
+                            has_value: true,
+                            self_call: value_self,
+                        }),
+                        Err(_) => {
+                            if let Some(ty) =
+                                recorded.or_else(|| self.infer_type(expr, env).ok())
+                            {
+                                returns.push(ReturnInfo {
+                                    ty,
+                                    has_value: true,
+                                    self_call: value_self || default_self,
+                                });
+                            }
+                        }
                     }
-                } else {
-                    recorded.or_else(|| self.infer_type(expr, env).ok())
-                };
-                if let Some(ty) = ty {
+                    self.collect_return_expr(default, env, None, returns);
+                } else if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
                     returns.push(ReturnInfo {
                         ty,
                         has_value: true,
-                        self_call: value_self || default_self,
+                        self_call: false,
                     });
                 }
             }
