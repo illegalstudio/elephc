@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::{append_entry_value, append_value, copy_entry_renumbered, keys_are_int, rebuilt_array, release_cells};
 
 eval_builtin! {
     contract: "array_splice",
@@ -29,94 +30,6 @@ pub(in crate::interpreter) fn eval_array_splice_declared_values_result(
     };
     values.warning("array_splice(): Argument #1 ($array) must be passed by reference, value given")?;
     Ok(result)
-}
-
-/// Evaluates direct by-reference `array_splice()` calls and writes back the array.
-pub(in crate::interpreter) fn eval_builtin_array_splice_call(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, offset, length, replacement_arg) =
-        eval_array_splice_direct_args(args, context, scope, values)?;
-
-    let (removed, replacement) =
-        eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(removed)
-}
-
-/// Evaluates and binds direct `array_splice()` arguments while preserving source order.
-pub(in crate::interpreter) fn eval_array_splice_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<EvalArraySpliceDirectArgs, EvalStatus> {
-    let mut array = None;
-    let mut offset = None;
-    let mut length = None;
-    let mut replacement = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "offset",
-                2 => "length",
-                3 => "replacement",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "offset" => {
-                if offset.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                offset = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            "length" => {
-                if length.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                length = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            "replacement" => {
-                if replacement.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                replacement = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, target) = array.ok_or(EvalStatus::RuntimeFatal)?;
-    let offset = offset.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, offset, length, replacement))
 }
 
 /// Returns the removed elements that `array_splice()` would produce without mutating the source.
@@ -143,9 +56,10 @@ pub(in crate::interpreter) fn eval_array_splice_removed_and_replacement(
 ) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
     let (start, end) = eval_array_splice_bounds(array, offset, length, values)?;
     let removed = eval_array_splice_removed(array, start, end, values)?;
-    let inserted = eval_array_splice_insert_values(replacement, values)?;
-    let replacement = eval_array_splice_replacement(array, start, end, &inserted, values)?;
-    Ok((removed, replacement))
+    match eval_array_splice_replacement(array, start, end, replacement, values) {
+        Ok(replacement) => Ok((removed, replacement)),
+        Err(status) => release_cells(Err(status), [removed], values),
+    }
 }
 
 /// Converts splice offset and length cells into bounded source positions.
@@ -174,173 +88,56 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
     end: usize,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let len = end.saturating_sub(start);
-    if eval_array_range_keys_are_int(array, start, end, values)? {
-        let mut result = values.array_new(len)?;
-        let mut target = 0_i64;
-        for position in start..end {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
-        }
-        return Ok(result);
-    }
-
-    let mut result = values.assoc_new(len)?;
-    let mut next_int_key = 0_i64;
+    let indexed = keys_are_int(array, start..end, values)?;
+    let mut result = rebuilt_array(indexed, end.saturating_sub(start), values)?;
+    let mut next_key = 0_i64;
     for position in start..end {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        copy_entry_renumbered(&mut result, array, position, &mut next_key)?;
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
-/// Expands the optional `array_splice()` replacement value into inserted values.
-pub(in crate::interpreter) fn eval_array_splice_insert_values(
-    replacement: Option<RuntimeCellHandle>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
-    let Some(replacement) = replacement else {
-        return Ok(Vec::new());
-    };
-    if !matches!(
-        values.type_tag(replacement)?,
-        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC
-    ) {
-        return Ok(vec![replacement]);
-    }
-
-    let len = values.array_len(replacement)?;
-    let mut inserted = Vec::with_capacity(len);
-    for position in 0..len {
-        let key = values.array_iter_key(replacement, position)?;
-        inserted.push(values.array_get(replacement, key)?);
-    }
-    Ok(inserted)
-}
-
-/// Builds the source replacement after removing the requested splice range.
-pub(in crate::interpreter) fn eval_array_splice_replacement(
+/// Builds the source replacement after swapping the splice range for the inserted values.
+///
+/// An array operand contributes its values without keys; any other operand is one value.
+fn eval_array_splice_replacement(
     array: RuntimeCellHandle,
     start: usize,
     end: usize,
-    inserted: &[RuntimeCellHandle],
+    inserted: Option<RuntimeCellHandle>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(array)?;
+    let inserted_array = match inserted {
+        Some(cell) => matches!(values.type_tag(cell)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC),
+        None => false,
+    };
+    let inserted_len = match inserted {
+        Some(cell) if inserted_array => values.array_len(cell)?,
+        Some(_) => 1,
+        None => 0,
+    };
     let new_len = len
         .saturating_sub(end.saturating_sub(start))
-        .checked_add(inserted.len())
+        .checked_add(inserted_len)
         .ok_or(EvalStatus::RuntimeFatal)?;
-    if eval_array_splice_remaining_keys_are_int(array, start, end, len, values)? {
-        let mut result = values.array_new(new_len)?;
-        let mut target = 0_i64;
-        for position in 0..start {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
-        }
-        for value in inserted {
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, *value)?;
-        }
-        for position in end..len {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
-        }
-        return Ok(result);
-    }
-
-    let mut result = values.assoc_new(new_len)?;
-    let mut next_int_key = 0_i64;
+    let indexed = keys_are_int(array, (0..start).chain(end..len), values)?;
+    let mut result = rebuilt_array(indexed, new_len, values)?;
+    let mut next_key = 0_i64;
     for position in 0..start {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        copy_entry_renumbered(&mut result, array, position, &mut next_key)?;
     }
-    for value in inserted {
-        let target_key = values.int(next_int_key)?;
-        next_int_key = next_int_key
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, *value)?;
+    if let Some(inserted) = inserted {
+        if inserted_array {
+            for position in 0..inserted_len {
+                append_entry_value(&mut result, inserted, position, &mut next_key)?;
+            }
+        } else {
+            append_value(&mut result, inserted, &mut next_key)?;
+        }
     }
     for position in end..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        copy_entry_renumbered(&mut result, array, position, &mut next_key)?;
     }
-    Ok(result)
-}
-
-/// Returns true when every key in one source position range is integer-shaped.
-pub(in crate::interpreter) fn eval_array_range_keys_are_int(
-    array: RuntimeCellHandle,
-    start: usize,
-    end: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    for position in start..end {
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Returns true when every key outside the removed splice range is integer-shaped.
-pub(in crate::interpreter) fn eval_array_splice_remaining_keys_are_int(
-    array: RuntimeCellHandle,
-    start: usize,
-    end: usize,
-    len: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    for position in 0..len {
-        if (start..end).contains(&position) {
-            continue;
-        }
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(result.finish())
 }

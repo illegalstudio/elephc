@@ -441,7 +441,11 @@ pub trait RuntimeValueOps {
     /// Providers with distinct numeric string keys must override the normalized-key fallback.
     fn array_iter_value(&mut self, array: RuntimeCellHandle, position: usize) -> Result<RuntimeCellHandle, EvalStatus> {
         let key = self.array_iter_key(array, position)?;
-        self.array_get(array, key)
+        let value = self.array_get(array, key);
+        let released = self.release(key);
+        let value = value?;
+        released?;
+        Ok(value)
     }
 
     /// Creates an independent PHP array value for a by-value variable assignment.

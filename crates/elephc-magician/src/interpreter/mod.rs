@@ -78,7 +78,7 @@ use constants::*;
 pub(crate) use bytecode::with_executable_cache_key;
 pub use control::EvalOutcome;
 use control::{
-    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot, EvalArraySpliceDirectArgs,
+    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot,
     EvalByRefBindingMode, EvalControl, EvalPredefinedConstant, EvalSprintfSpec,
     EvaluatedCallArg, EvaluatedCallable,
 };

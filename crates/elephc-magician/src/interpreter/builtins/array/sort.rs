@@ -8,6 +8,8 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::release_cells;
+use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 
 eval_builtin! {
     contract: "sort",
@@ -60,25 +62,43 @@ pub(in crate::interpreter) fn eval_array_sort_replacement(
     flags: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut entries = match name {
-        "krsort" | "ksort" => eval_array_key_sort_entries(array, values)?,
-        "natcasesort" => eval_array_natural_sort_entries(array, true, values)?,
-        "natsort" => eval_array_natural_sort_entries(array, false, values)?,
-        "arsort" | "asort" | "rsort" | "sort" => eval_array_value_sort_entries(array, values)?,
-        "shuffle" => return eval_array_shuffle_replacement(array, values),
+    if name == "shuffle" {
+        return eval_array_shuffle_replacement(array, values);
+    }
+    let mut entries = Vec::new();
+    let result = eval_array_ordered_replacement(name, array, flags, &mut entries, values);
+    let owners = entries.into_iter().flat_map(|entry| [entry.source_key, entry.value]);
+    release_cells(result, owners, values)
+}
+
+/// Orders collected entries and copies them into a new array; the caller retires the entries.
+fn eval_array_ordered_replacement(
+    name: &str,
+    array: RuntimeCellHandle,
+    flags: i64,
+    entries: &mut Vec<EvalArraySortEntry>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match name {
+        "krsort" | "ksort" => eval_array_key_sort_entries(array, entries, values)?,
+        "natcasesort" => eval_array_natural_sort_entries(array, true, entries, values)?,
+        "natsort" => eval_array_natural_sort_entries(array, false, entries, values)?,
+        "arsort" | "asort" | "rsort" | "sort" => {
+            eval_array_value_sort_entries(array, entries, values)?
+        }
         _ => return Err(EvalStatus::UnsupportedConstruct),
-    };
+    }
     if matches!(name, "ksort" | "krsort") {
         let mode = super::key_sort_flags::eval_key_sort_mode(flags);
         let descending = name == "krsort";
         if mode == super::key_sort_flags::EvalKeySortMode::Regular {
-            eval_array_regular_key_sort_entries(&mut entries, descending, values)?;
+            eval_array_regular_key_sort_entries(entries, descending, values)?;
         } else {
-            eval_array_flagged_key_sort_entries(&mut entries, mode, descending, values)?;
+            eval_array_flagged_key_sort_entries(entries, mode, descending, values)?;
         }
     } else {
         eval_array_value_sort_entries_stable(
-            &mut entries,
+            entries,
             matches!(name, "arsort" | "rsort"),
             values,
         )?;
@@ -156,64 +176,97 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(array)?;
-    let mut entries = Vec::with_capacity(len);
-    for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        entries.push(values.array_get(array, source_key)?);
-    }
+    let mut elements = Vec::with_capacity(len);
+    let result = (|| {
+        for position in 0..len {
+            elements.push(values.array_iter_value(array, position)?);
+        }
+        for index in (1..elements.len()).rev() {
+            let swap_with = (eval_random_u128() % ((index + 1) as u128)) as usize;
+            elements.swap(index, swap_with);
+        }
+        eval_array_from_values(&elements, values)
+    })();
+    release_cells(result, elements, values)
+}
 
-    for index in (1..entries.len()).rev() {
-        let swap_with = (eval_random_u128() % ((index + 1) as u128)) as usize;
-        entries.swap(index, swap_with);
+/// Builds an indexed array that retains each borrowed value in order.
+pub(super) fn eval_array_from_values(
+    elements: &[RuntimeCellHandle],
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let mut result = EvalArrayBuilder::indexed(values, elements.len())?;
+    for (index, value) in elements.iter().enumerate() {
+        result.index(index, |values| values.retain(*value))?;
     }
-
-    let mut result = values.array_new(entries.len())?;
-    for (index, value) in entries.into_iter().enumerate() {
-        let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-        result = values.array_set(result, key, value)?;
-    }
-    Ok(result)
+    Ok(result.finish())
 }
 
 /// Builds an indexed result for `sort()` / `rsort()` after value ordering.
-pub(in crate::interpreter) fn eval_array_reindex_sort_result(
-    entries: Vec<EvalArraySortEntry>,
+fn eval_array_reindex_sort_result(
+    entries: &[EvalArraySortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(entries.len())?;
-    for (index, entry) in entries.into_iter().enumerate() {
-        let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-        result = values.array_set(result, key, entry.value)?;
-    }
-    Ok(result)
+    let elements = entries.iter().map(|entry| entry.value).collect::<Vec<_>>();
+    eval_array_from_values(&elements, values)
 }
 
 /// Builds a key-preserving associative result after value or key ordering.
-pub(in crate::interpreter) fn eval_array_preserve_key_sort_result(
-    entries: Vec<EvalArraySortEntry>,
+fn eval_array_preserve_key_sort_result(
+    entries: &[EvalArraySortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.assoc_new(entries.len())?;
-    for entry in entries {
-        result = values.array_set(result, entry.source_key, entry.value)?;
+    eval_array_from_entries(entries.iter().map(|entry| (entry.source_key, entry.value)), values)
+}
+
+/// Builds a hash that retains each borrowed key and value in order.
+pub(super) fn eval_array_from_entries(
+    entries: impl ExactSizeIterator<Item = (RuntimeCellHandle, RuntimeCellHandle)>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let mut result = EvalArrayBuilder::assoc(values, entries.len())?;
+    for (key, value) in entries {
+        result.entry(|values| values.retain(value), |values, _| values.retain(key))?;
     }
-    Ok(result)
+    Ok(result.finish())
+}
+
+/// Reads one source entry into `entries` first, so later failures still retire its owners.
+fn eval_array_push_sort_entry(
+    array: RuntimeCellHandle,
+    position: usize,
+    entries: &mut Vec<EvalArraySortEntry>,
+    values: &mut impl RuntimeValueOps,
+    sort_key: impl FnOnce(&EvalArraySortEntry) -> RuntimeCellHandle,
+    natural: Option<bool>,
+) -> Result<(), EvalStatus> {
+    let source_key = values.array_iter_key(array, position)?;
+    let value = match values.array_iter_value(array, position) {
+        Ok(value) => value,
+        Err(status) => return release_cells(Err(status), [source_key], values),
+    };
+    entries.push(EvalArraySortEntry { sort_key: EvalArraySortKey::Object, source_key, value });
+    let entry = entries.last_mut().expect("entry was just pushed");
+    let compared = sort_key(entry);
+    entry.sort_key = match natural {
+        Some(fold_case) => eval_array_natural_sort_key(compared, fold_case, values)?,
+        None => eval_array_sort_key(compared, values)?,
+    };
+    Ok(())
 }
 
 /// Collects values and comparable value-sort keys from one eval array.
-pub(in crate::interpreter) fn eval_array_value_sort_entries(
+fn eval_array_value_sort_entries(
     array: RuntimeCellHandle,
+    entries: &mut Vec<EvalArraySortEntry>,
     values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalArraySortEntry>, EvalStatus> {
+) -> Result<(), EvalStatus> {
     let len = values.array_len(array)?;
-    let mut entries = Vec::with_capacity(len);
     let mut expects_numeric = None;
 
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let sort_key = eval_array_sort_key(value, values)?;
-        let is_numeric = match sort_key {
+        eval_array_push_sort_entry(array, position, entries, values, |entry| entry.value, None)?;
+        let is_numeric = match entries[position].sort_key {
             EvalArraySortKey::Numeric(_) => Some(true),
             // Internal value objects participate through their operator adapter, so they
             // must not force the scalar numeric/string homogeneity guard.
@@ -227,14 +280,9 @@ pub(in crate::interpreter) fn eval_array_value_sort_entries(
                 None => expects_numeric = Some(is_numeric),
             }
         }
-        entries.push(EvalArraySortEntry {
-            sort_key,
-            source_key,
-            value,
-        });
     }
 
-    Ok(entries)
+    Ok(())
 }
 
 /// Stably orders value-sorted entries, dispatching internal objects through their adapter.
@@ -282,55 +330,43 @@ fn eval_array_value_sort_cmp(
 }
 
 /// Collects values and natural-sort keys from one eval array.
-pub(in crate::interpreter) fn eval_array_natural_sort_entries(
+fn eval_array_natural_sort_entries(
     array: RuntimeCellHandle,
     case_insensitive: bool,
+    entries: &mut Vec<EvalArraySortEntry>,
     values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalArraySortEntry>, EvalStatus> {
+) -> Result<(), EvalStatus> {
     let len = values.array_len(array)?;
-    let mut entries = Vec::with_capacity(len);
     let mut expects_numeric = None;
 
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let sort_key = eval_array_natural_sort_key(value, case_insensitive, values)?;
-        let is_numeric = matches!(sort_key, EvalArraySortKey::Numeric(_));
+        eval_array_push_sort_entry(
+            array, position, entries, values, |entry| entry.value, Some(case_insensitive),
+        )?;
+        let is_numeric = matches!(entries[position].sort_key, EvalArraySortKey::Numeric(_));
         match expects_numeric {
             Some(expected) if expected != is_numeric => return Err(EvalStatus::RuntimeFatal),
             Some(_) => {}
             None => expects_numeric = Some(is_numeric),
         }
-        entries.push(EvalArraySortEntry {
-            sort_key,
-            source_key,
-            value,
-        });
     }
 
-    Ok(entries)
+    Ok(())
 }
 
 /// Collects values and comparable key-sort keys from one eval array.
-pub(in crate::interpreter) fn eval_array_key_sort_entries(
+fn eval_array_key_sort_entries(
     array: RuntimeCellHandle,
+    entries: &mut Vec<EvalArraySortEntry>,
     values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalArraySortEntry>, EvalStatus> {
+) -> Result<(), EvalStatus> {
     let len = values.array_len(array)?;
-    let mut entries = Vec::with_capacity(len);
 
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let sort_key = eval_array_sort_key(source_key, values)?;
-        entries.push(EvalArraySortEntry {
-            sort_key,
-            source_key,
-            value,
-        });
+        eval_array_push_sort_entry(array, position, entries, values, |entry| entry.source_key, None)?;
     }
 
-    Ok(entries)
+    Ok(())
 }
 
 /// Converts one scalar eval value into a natural-sort key.
@@ -477,97 +513,4 @@ pub(in crate::interpreter) fn eval_trim_leading_zeroes(digits: &[u8]) -> &[u8] {
     } else {
         trimmed
     }
-}
-
-/// Evaluates direct by-reference array ordering calls and writes back the array.
-pub(in crate::interpreter) fn eval_array_sort_declared_call(
-    name: &str,
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, flags) =
-        eval_array_sort_direct_args(name, args, context, scope, values)?;
-
-    let replacement = eval_array_sort_replacement(name, array, flags, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
-}
-
-/// Extracts the writable array lvalue accepted by eval array ordering builtins.
-pub(in crate::interpreter) fn eval_array_sort_direct_arg(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget), EvalStatus> {
-    let [arg] = args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)
-}
-
-/// Extracts the receiver and, for a key sort, PHP's optional `$flags` word.
-///
-/// Arguments are evaluated in SOURCE order, so `ksort(flags: f(), array: $a)` runs `f()` before
-/// it binds `$a`, exactly as the written order says.
-fn eval_array_sort_direct_args(
-    name: &str,
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, i64), EvalStatus> {
-    if !matches!(name, "ksort" | "krsort") {
-        let (array, target) = eval_array_sort_direct_arg(args, context, scope, values)?;
-        return Ok((array, target, 0));
-    }
-
-    let mut receiver = None;
-    let mut flags = None;
-    let mut positional = 0;
-    let mut saw_named = false;
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional {
-                0 => "array",
-                1 => "flags",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional += 1;
-            parameter
-        };
-        match parameter {
-            "array" => {
-                if receiver.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                receiver = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "flags" => {
-                if flags.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                let value = eval_expr(arg.value(), context, scope, values)?;
-                flags = Some(eval_int_value(value, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, target) = receiver.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, flags.unwrap_or(0)))
 }

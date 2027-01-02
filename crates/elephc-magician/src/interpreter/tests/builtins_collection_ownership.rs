@@ -363,3 +363,49 @@ fn reflection_metadata_insertion_releases_owned_operands() {
         assert_eq!(values.releases.iter().filter(|cell| **cell == array).count(), usize::from(fail));
     }
 }
+
+/// Array mutators retire iteration keys, element reads and partial results on every exit.
+#[test]
+fn array_mutators_release_rebuild_temporaries() {
+    for (name, extra) in [
+        ("sort", 0), ("rsort", 0), ("asort", 0), ("arsort", 0), ("ksort", 0), ("krsort", 0),
+        ("natsort", 0), ("natcasesort", 0), ("shuffle", 0), ("array_push", 1),
+        ("array_unshift", 1), ("array_pop", 0), ("array_shift", 0), ("array_splice", 1),
+    ] {
+        for failed_insert in [None, Some(0), Some(1)] {
+            let mut values = FakeOps::default();
+            let mut context = ElephcEvalContext::new();
+            let mut scope = ElephcEvalScope::new();
+            let elements = [3, 1, 2].map(|value| values.int(value).unwrap());
+            let source = values.alloc(FakeValue::Assoc(vec![
+                (FakeKey::String(b"b".to_vec()), elements[0]),
+                (FakeKey::Int(4), elements[1]),
+                (FakeKey::String(b"a".to_vec()), elements[2]),
+            ]));
+            let operand = values.int(1).unwrap();
+            scope.set("items", source, ScopeCellOwnership::Owned);
+            let target = EvalReferenceTarget::Variable {
+                scope: &mut scope, name: "items".to_string(),
+            };
+            let argument = |value: RuntimeCellHandle, ref_target| EvaluatedCallArg {
+                evaluation_owner: None, name: None, value: value.borrowed(), ref_target,
+            };
+            let mut args = vec![argument(source, Some(target))];
+            args.extend((0..extra).map(|_| argument(operand, None)));
+            let existing = values.values.keys().copied().collect::<Vec<_>>();
+            if let Some(index) = failed_insert { values.fail_array_set_call(index); }
+
+            let result = eval_array_mutating_builtin(name, &args, None, &mut context, &mut values);
+            assert_eq!(result.is_err(), failed_insert.is_some(), "{name}: {failed_insert:?}");
+            if let Ok(result) = result {
+                values.release(result.expect("a variable target is writable")).unwrap();
+                let replacement = scope.visible_cell("items").expect("replacement stays bound");
+                assert_ne!(replacement, source, "{name} must install its replacement");
+                values.release(replacement).unwrap();
+            }
+            for id in values.values.keys().filter(|id| !existing.contains(id)) {
+                assert_eq!(values.cell_owners[id], 0, "{name}: failed={failed_insert:?}, cell={id}");
+            }
+        }
+    }
+}
