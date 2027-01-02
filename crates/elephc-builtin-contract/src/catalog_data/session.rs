@@ -503,8 +503,38 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         since: None,
         kind: BuiltinKind::PreludeProvided,
         params: &[
+            ParamSpec {
+                name: "lifetime_or_options",
+                ty: TypeSpec::Union(&[TypeSpec::Array, TypeSpec::Int]),
+                default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "path",
+                ty: TypeSpec::Nullable(&TypeSpec::Str),
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "domain",
+                ty: TypeSpec::Nullable(&TypeSpec::Str),
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "secure",
+                ty: TypeSpec::Nullable(&TypeSpec::Bool),
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "httponly",
+                ty: TypeSpec::Nullable(&TypeSpec::Bool),
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
-        variadic: Some("args"),
+        variadic: None,
         variadic_by_ref: false,
         min_args: None,
         max_args: None,
@@ -529,13 +559,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
-                name: "handler_or_open",
+                name: "open",
                 ty: TypeSpec::Mixed,
-                default: Some(DefaultSpec::Null),
+                default: None,
                 by_ref: false,
             },
             ParamSpec {
-                name: "register_or_close",
+                name: "close",
                 ty: TypeSpec::Mixed,
                 default: Some(DefaultSpec::Bool(true)),
                 by_ref: false,
@@ -571,7 +601,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
             ParamSpec {
-                name: "validate_id",
+                name: "validate_sid",
                 ty: TypeSpec::Mixed,
                 default: Some(DefaultSpec::Null),
                 by_ref: false,

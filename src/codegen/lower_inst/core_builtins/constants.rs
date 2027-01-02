@@ -31,6 +31,7 @@ pub(super) fn lower_get_defined_constants(
     emit_branch_if_nonzero(ctx, &categorized);
     let entries = sorted_constant_entries(ctx);
     emit_constant_hash(ctx, &entries)?;
+    append_compiled_defines(ctx);
     crate::codegen::lower_inst::builtins::append_eval_inventory(ctx, true)?;
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&categorized);
@@ -59,6 +60,7 @@ fn sorted_constant_entries(ctx: &FunctionContext<'_>) -> Vec<(String, ExprKind, 
         .module
         .global_constants
         .iter()
+        .filter(|(name, _)| !ctx.module.runtime_defines.contains(*name))
         .map(|(name, (value, ty))| (name.clone(), value.clone(), ty.clone()))
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -107,10 +109,32 @@ fn emit_categorized_constants(
     }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     emit_constant_hash(ctx, &user)?;
+    append_compiled_defines(ctx);
     crate::codegen::lower_inst::builtins::append_eval_inventory(ctx, true)?;
     box_owned_mixed_hash(ctx);
     insert_boxed_hash_value(ctx, "user");
     Ok(())
+}
+
+/// Adds the constants whose compiled `define()` has run to the hash in the result register.
+fn append_compiled_defines(ctx: &mut FunctionContext<'_>) {
+    let result = abi::int_result_reg(ctx.emitter);
+    for name in crate::codegen::lower_inst::builtins::compiled_define_names(ctx) {
+        let (flag, cell) =
+            crate::codegen::lower_inst::builtins::define_storage_symbols(ctx, &name);
+        let missing = ctx.next_label("defined_constant_missing");
+        let done = ctx.next_label("defined_constant_done");
+        abi::emit_push_reg(ctx.emitter, result);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result, &flag, 0);
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &missing);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result, &cell, 0);
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        insert_boxed_hash_value(ctx, &name);
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&missing);
+        abi::emit_pop_reg(ctx.emitter, result);
+        ctx.emitter.label(&done);
+    }
 }
 
 /// Boxes the current owned string-to-Mixed hash as one Mixed value.
@@ -190,6 +214,10 @@ fn emit_boxed_constant_value(
             if elephc_builtin_contract::canonical_constant_name(name.as_str()) == "PHP_BINARY" {
                 abi::emit_call_label(ctx.emitter, "__rt_php_binary");
                 emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Str);
+            } else if !ctx.module.global_constants.contains_key(name.as_str())
+                && ctx.module.runtime_defines.iter().any(|define| define == name.as_str())
+            {
+                emit_define_cell_value(ctx, name.as_str());
             } else {
                 let (value, ty) = ctx.module.global_constants.get(name.as_str()).cloned()
                     .ok_or_else(|| unsupported_constant_value(value))?;
@@ -262,6 +290,22 @@ fn emit_boxed_constant_value(
         }
     }
     Ok(())
+}
+
+/// Loads an owned reference to the value a compiled `define()` stored, or null before its call.
+fn emit_define_cell_value(ctx: &mut FunctionContext<'_>, name: &str) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let (_, cell) = crate::codegen::lower_inst::builtins::define_storage_symbols(ctx, name);
+    let missing = ctx.next_label("define_cell_missing");
+    let done = ctx.next_label("define_cell_done");
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &cell, 0);
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &missing);
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&missing);
+    abi::emit_load_int_immediate(ctx.emitter, result, 0x7fff_ffff_ffff_fffe);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
+    ctx.emitter.label(&done);
 }
 
 /// Builds a PHP array with normalized keys and owned Mixed entries, including nested arrays.

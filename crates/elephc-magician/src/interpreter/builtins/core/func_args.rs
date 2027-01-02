@@ -33,9 +33,17 @@ pub(in crate::interpreter) fn eval_current_function_arg(
     values.retain(value)
 }
 
+/// Returns the expression a builtin recognizes by its shape, without the line it evaluates at.
+pub(super) fn without_line(mut expr: &EvalExpr) -> &EvalExpr {
+    while let EvalExpr::AtLine { value, .. } = expr {
+        expr = value;
+    }
+    expr
+}
+
 /// Returns the canonical `func_*` name selected by a literal callback expression.
 pub(super) fn eval_literal_func_args_callback(callback: &EvalExpr) -> Option<&'static str> {
-    let EvalExpr::Const(EvalConst::String(name)) = callback else {
+    let EvalExpr::Const(EvalConst::String(name)) = without_line(callback) else {
         return None;
     };
     if name.eq_ignore_ascii_case("func_get_arg") {

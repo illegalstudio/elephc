@@ -75,11 +75,12 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         "_preg_last_error", "_preg_exec_error",
         "_json_error_line", "_json_error_column", "_json_error_scan_count", "_json_error_scan_bytes",
         "_ser_value_counter", "_ser_legacy_active", "_unser_legacy_active",
-        "_ser_obj_count", "_unser_count", "_unser_active", "_php_backtrace_next_line",
+        "_ser_obj_map", "_unser_count", "_unser_active", "_php_backtrace_next_line",
         "_http_active_host_ptr", "_http_active_proxy_ptr",
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
+    crate::codegen_support::runtime::emit_headers_sent_reset(emitter);
     abi::emit_store_imm_to_symbol(emitter, "_gc_enabled", 0, 1);
     if module.required_runtime_features.mbstring || module.required_runtime_features.eval_bridge {
         abi::emit_call_label(emitter, "__rt_mbstring_request_reset");

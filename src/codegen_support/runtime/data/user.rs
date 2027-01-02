@@ -728,6 +728,21 @@ pub(crate) fn emit_runtime_data_user(
         }
     }
 
+    // Marks the classes whose `__destruct` elephc declares itself. They stand for php-src
+    // internal classes, so the request-end walk of `--web` leaves their objects alone.
+    out.push_str(".globl _class_destruct_internal\n_class_destruct_internal:\n");
+    if let Some(max_class_id) = max_class_id {
+        let destruct_key = php_symbol_key("__destruct");
+        for class_id in 0..=max_class_id {
+            let internal = class_info_by_id
+                .get(&class_id)
+                .and_then(|info| info.method_impl_classes.get(&destruct_key))
+                .and_then(|declaring| classes.get(declaring))
+                .is_some_and(|declaring| declaring.is_internal);
+            out.push_str(&format!("    .quad {}\n", u8::from(internal)));
+        }
+    }
+
     // Dense class-id-indexed __toString table for runtime string coercions that
     // cannot know the concrete class during EIR lowering (notably
     // unserialize()'s allowed_classes values).

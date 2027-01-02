@@ -80,6 +80,37 @@ pub(crate) fn emit_startup_locale(emitter: &mut Emitter) {
     }
 }
 
+/// Emits `__rt_request_locale_reset`, which gives the next `--web` request the startup locale:
+/// `"C"` in every category, then PHP's `LC_CTYPE`. Clobbers every caller-saved register.
+pub(crate) fn emit_request_locale_reset(emitter: &mut Emitter) {
+    let category = emitter.platform.lc_all();
+    emitter.blank();
+    emitter.comment("--- runtime: request_locale_reset ---");
+    emitter.label_global("__rt_request_locale_reset");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-16]!");                   // save the frame pointer and return address
+            emitter.instruction("mov x29, sp");                                 // establish the helper frame
+            emitter.instruction(&format!("mov x0, #{category}"));               // LC_ALL of the target libc
+            abi::emit_symbol_address(emitter, "x1", C_LOCALE_NAME);
+            emitter.bl_c("setlocale");                                          // every category goes back to C
+            abi::emit_call_label(emitter, STARTUP_LOCALE);
+            emitter.instruction("ldp x29, x30, [sp], #16");                     // restore the frame pointer and return address
+            emitter.instruction("ret");                                         // return to the request reset
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // save the caller frame pointer and align the stack
+            emitter.instruction("mov rbp, rsp");                                // establish the helper frame
+            emitter.instruction(&format!("mov edi, {category}"));               // LC_ALL of the target libc
+            abi::emit_symbol_address(emitter, "rsi", C_LOCALE_NAME);
+            emitter.bl_c("setlocale");                                          // every category goes back to C
+            abi::emit_call_label(emitter, STARTUP_LOCALE);
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            emitter.instruction("ret");                                         // return to the request reset
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

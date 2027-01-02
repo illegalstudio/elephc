@@ -167,6 +167,7 @@ pub fn seed_cli_populated_superglobals(
     let server_enabled = variables_order.contains('S');
     let env_enabled = variables_order.contains('E');
     let mut seeds: Vec<Stmt> = Vec::new();
+    seeds.extend(crate::shared_ini_prelude::output_buffering_start(&crate::codegen_support::ini_overrides()));
     for name in CLI_POPULATED_SUPERGLOBALS.iter().filter(|name| spelled.contains(**name)) {
         seeds.extend(seed_for(name, server_enabled, env_enabled));
     }

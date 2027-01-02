@@ -285,6 +285,10 @@ impl Rewriter {
             } => {
                 let label = format!("function '{}'", name);
                 let outer = std::mem::replace(&mut self.class_scope, false);
+                // Generated code calls these with exactly their declared arguments, so a
+                // collector added for eval() or backtraces alone would read a stray register.
+                let capture = self.capture_all_frames;
+                self.capture_all_frames = capture && !is_called_by_generated_code(name);
                 self.walk_function_scope(
                     label,
                     params,
@@ -293,6 +297,7 @@ impl Rewriter {
                     variadic_type,
                     body,
                 );
+                self.capture_all_frames = capture;
                 self.class_scope = outer;
             }
             StmtKind::ClassDecl {
@@ -921,6 +926,22 @@ fn name_is_eval(name: &Name) -> bool {
 /// is stripped before the comparison.
 fn string_literal_names_backtrace(literal: &str) -> bool {
     segment_is_backtrace(literal.strip_prefix('\\').unwrap_or(literal))
+}
+
+/// Returns whether `name` is a compiler prelude function that generated code or the web
+/// bridge calls directly, outside the variadic call machinery that fills the hidden collector.
+fn is_called_by_generated_code(name: &str) -> bool {
+    use crate::web_prelude::{application, PRELOAD_STARTUP_FN, SESSION_END_FN, SESSION_SHUTDOWN_FN};
+    [
+        PRELOAD_STARTUP_FN,
+        SESSION_SHUTDOWN_FN,
+        SESSION_END_FN,
+        application::READY,
+        application::REQUEST,
+        application::SHUTDOWN,
+        application::CONTEXT_OPTION,
+    ]
+    .contains(&name)
 }
 
 /// Returns whether the resolved program can reach a Core backtrace over AOT frames.

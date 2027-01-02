@@ -27,6 +27,23 @@ pub(crate) fn unregister_live_native_context(context: *mut ElephcEvalContext) {
     LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow_mut().retain(|entry| *entry != context));
 }
 
+/// Returns every context registered on this thread, for the web request reset to retire.
+pub(crate) fn live_native_contexts() -> Vec<*mut ElephcEvalContext> {
+    LIVE_NATIVE_CONTEXTS.with(|contexts| contexts.borrow().clone())
+}
+
+/// Forgets the class-likes eval code declared and the called-class overrides of dead frames.
+///
+/// The declarations are global to one PHP request. Kept across a web request boundary, they
+/// made the next request's identical declaration fail as a redeclaration.
+pub(crate) fn reset_request_registries() {
+    NATIVE_FRAME_CALLED_CLASS_OVERRIDES.with(|overrides| overrides.borrow_mut().clear());
+    #[cfg(not(test))]
+    if let Ok(mut registry) = global_eval_classes().lock() {
+        *registry = GlobalEvalClassRegistry::default();
+    }
+}
+
 /// Finds a live request owner for class-based factories called after an eval activation returns.
 ///
 /// # Safety

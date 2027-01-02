@@ -283,20 +283,8 @@ fn decl_fn_elephc_web_application_request() -> Stmt {
                     s_expr(e_call("elephc_web_handle_uncaught_exception", vec![])),
                 ]),
             ], Some(vec![
-                s_try(vec![
-                    s_if(
-                        e_binop(e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE")), BinOp::And, e_static_prop("\\__ElephcSessionState", "shutdown")),
-                        vec![
-                            s_expr(e_call("session_write_close", vec![])),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                ], vec![
-                    (vec!["\\Throwable"], None, vec![
-                        s_expr(e_call("elephc_web_handle_uncaught_exception", vec![])),
-                    ]),
-                ], None),
+                s_expr(e_call("__elephc_session_shutdown", vec![])),
+                s_expr(e_call("__elephc_session_request_end", vec![])),
                 s_try(vec![
                     s_expr(e_call("elephc_web_application_request_end", vec![])),
                 ], vec![

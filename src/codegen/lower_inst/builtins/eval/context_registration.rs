@@ -68,7 +68,9 @@ pub(super) fn register_eval_native_global_constants(
         .module
         .global_constants
         .iter()
-        .filter(|(name, _)| !user_names.contains(*name))
+        .filter(|(name, _)| {
+            !user_names.contains(*name) && !ctx.module.runtime_defines.contains(*name)
+        })
         .map(|(name, (value, ty))| (name.clone(), value.clone(), ty.clone()))
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -164,6 +166,24 @@ pub(super) fn register_eval_native_user_constants(
             continue;
         };
         register_eval_native_user_constant(ctx, context_source, &name, &encoded);
+    }
+    register_eval_native_defines(ctx, context_source);
+}
+
+/// Registers the flag and cell of every compiled `define()` with a newly allocated eval context.
+///
+/// Whether the call ran, and with which value, changes while the program runs (and from one
+/// `--web` request to the next), so the bridge reads both addresses at each lookup.
+fn register_eval_native_defines(ctx: &mut FunctionContext<'_>, context_source: EvalContextSource) {
+    for name in super::super::compiled_define_names(ctx) {
+        let (flag, cell) = super::super::define_storage_symbols(ctx, &name);
+        load_eval_context_source_to_arg(ctx, context_source, 0);
+        emit_eval_constant_name_args(ctx, &name);
+        let target = ctx.emitter.target;
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 3), &flag);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 4), &cell);
+        let symbol = target.extern_symbol("__elephc_eval_register_native_define");
+        abi::emit_call_label(ctx.emitter, &symbol);
     }
 }
 

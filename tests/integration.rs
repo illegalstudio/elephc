@@ -32,6 +32,8 @@ mod cdylib_tests;
 mod compiler_determinism_tests;
 #[path = "compiler_security_limits_tests.rs"]
 mod compiler_security_limits_tests;
+#[path = "display_errors_tests.rs"]
+mod display_errors_tests;
 #[path = "error_class_hierarchy_tests.rs"]
 mod error_class_hierarchy_tests;
 #[path = "error_tests.rs"]

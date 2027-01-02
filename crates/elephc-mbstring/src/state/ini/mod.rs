@@ -206,7 +206,8 @@ impl State {
         let defaults = self.ini.startup_defaults.clone();
         let mut core_ini = self.core_ini.clone();
         core_ini.reset();
-        let response = self.response.startup_reset();
+        let mut response = self.response.startup_reset();
+        response.set_defaults(core_ini.response_defaults());
         let mail_command = self.mail_command.clone();
         let mail_force_extra_parameters = self.mail_force_extra_parameters.clone();
         let mail_mixed_lf_and_crlf = self.mail_mixed_lf_and_crlf;

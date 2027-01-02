@@ -34,7 +34,16 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         let object = lower_expr(ctx, object);
         return lower_instance_callable_descriptor(ctx, object, method, expr.span, op);
     }
-    let data = ctx.intern_string(&callable_target_name(target));
+    let mut name = callable_target_name(target);
+    // Only a program with a strict caller carries the entry point; others bind weakly anyway.
+    if let CallableTarget::Function(_) = target {
+        if let Some(entry) = crate::response_prelude::callable_entry_name(&name.to_ascii_lowercase())
+            .filter(|entry| ctx.functions.contains_key(*entry))
+        {
+            name = entry.to_string();
+        }
+    }
+    let data = ctx.intern_string(&name);
     ctx.emit_value(
         op,
         Vec::new(),

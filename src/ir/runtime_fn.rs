@@ -1106,6 +1106,8 @@ pub enum RuntimeFnId {
     Gmdate,
     Gmmktime,
     Header,
+    HeaderRemove,
+    HeadersList,
     Hrtime,
     HttpResponseCode,
     JsonDecode,
@@ -1394,6 +1396,7 @@ impl RuntimeFnId {
             | RuntimeFnId::BcDivmod | RuntimeFnId::BcNumberDivmod
             | RuntimeFnId::Explode
             | RuntimeFnId::Glob
+            | RuntimeFnId::HeadersList
             | RuntimeFnId::Scandir
             | RuntimeFnId::SplClasses
             | RuntimeFnId::StrGetcsv => PhpType::Array(Box::new(PhpType::Str)),
@@ -1516,7 +1519,7 @@ impl RuntimeFnId {
                 // contract typed as array while widening only the callable ABI.
                 set_callable_param_type(sig, 1, PhpType::Mixed);
             }
-            RuntimeFnId::Getenv => {
+            RuntimeFnId::Getenv | RuntimeFnId::HeaderRemove => {
                 // Preserve null in both direct operands and generated callable wrappers.
                 if let Some((_, name_ty)) = sig.params.get_mut(0) {
                     *name_ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
@@ -4197,6 +4200,8 @@ impl RuntimeFnId {
                 // boxes both its string and false paths. None can alias an argument.
                 | RuntimeFnId::Getdate
                 | RuntimeFnId::Hrtime
+                // The answer is boxed from two scalars.
+                | RuntimeFnId::HttpResponseCode
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
                 // The script identity readers box an integer or `false`, `get_current_user()`
@@ -4368,6 +4373,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Unserialize
                 // `dir()` boxes a newly allocated Directory object, or `false` on failure.
                 | RuntimeFnId::Dir
+                // Every pending header line is copied into a new array; there is no argument.
+                | RuntimeFnId::HeadersList
                 // Success copies the owned output buffer into a Mixed string and releases
                 // that buffer. An invalid pattern or the removed `/e` modifier boxes PHP
                 // null. Neither cell aliases an argument.
@@ -5264,6 +5271,8 @@ impl RuntimeFnId {
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",
+            RuntimeFnId::HeaderRemove => "header_remove",
+            RuntimeFnId::HeadersList => "headers_list",
             RuntimeFnId::Hrtime => "hrtime",
             RuntimeFnId::HttpResponseCode => "http_response_code",
             RuntimeFnId::JsonDecode => "json_decode",
@@ -5375,6 +5384,7 @@ mod tests {
             RuntimeFnId::Localtime,
             RuntimeFnId::Strtotime,
             RuntimeFnId::Hrtime,
+            RuntimeFnId::HttpResponseCode,
             RuntimeFnId::GraphemeStrrev,
             RuntimeFnId::StripTags,
             RuntimeFnId::Fwrite,

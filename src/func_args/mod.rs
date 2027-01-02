@@ -393,6 +393,25 @@ mod tests {
         assert!(!is_generated_local_name("__elephc_func_args"));
     }
 
+    /// A prelude function the request epilogue calls with no arguments gets no collector under
+    /// eval(), while a user function still does.
+    #[test]
+    fn a_function_generated_code_calls_gets_no_collector_under_eval() {
+        let tokens = crate::lexer::tokenize(
+            "<?php function __elephc_session_request_end(): void {} function user(): void {} eval($source);",
+        )
+        .unwrap();
+        let program = super::desugar(crate::parser::parse(&tokens).unwrap()).unwrap();
+        let collectors: Vec<bool> = program
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                crate::parser::ast::StmtKind::FunctionDecl { variadic, .. } => Some(variadic.is_some()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(collectors, [false, true]);
+    }
+
     /// Compiler-owned collectors remain stable when eval forces another frame-capture pass.
     #[test]
     fn existing_hidden_collector_is_not_reinterpreted_as_a_source_variadic() {

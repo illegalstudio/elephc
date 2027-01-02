@@ -12,6 +12,9 @@ use super::*;
 /// Dynamic eval statements that operate on a materialized activation scope.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum EvalStmt {
+    /// Moves the line runtime diagnostics report. Emitted before each statement of a fragment
+    /// that has more than one line.
+    Line(i64),
     GenericDecl(Box<EvalGenericTemplate>),
     TypedVar { name: String, declared: EvalParameterType, value: EvalExpr },
     ArrayAppendVar {

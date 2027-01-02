@@ -97,18 +97,20 @@ every request and readable inside any function scope (no `global` needed):
 - **`$_SERVER`** — `REQUEST_METHOD`, `REQUEST_URI`, `QUERY_STRING`, the request
   headers as `HTTP_*` keys (e.g. `HTTP_USER_AGENT`), `CONTENT_TYPE` /
   `CONTENT_LENGTH` when present, plus `REMOTE_ADDR`, `REMOTE_PORT`, `SERVER_ADDR`,
-  `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_SCHEME`,
-  `GATEWAY_INTERFACE`, and `SERVER_SOFTWARE`.
+  `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_TIME_FLOAT`,
+  `REQUEST_SCHEME`, `GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `DOCUMENT_ROOT`,
+  `SCRIPT_FILENAME`, `SCRIPT_NAME` and `PHP_SELF`.
 - **`$_GET`** — the query string, parsed by the same engine as `parse_str()` and with
   PHP's rules (`php -S` 8.5 was the reference): `a[b]=1` is `$_GET['a']['b']`, `c[]=2&c[]=3`
   is the list `[2, 3]`, a `.` or space in a name becomes `_`, leading spaces are dropped,
   a name that starts with `[` or is empty is ignored, and a scalar and an array under the
   same name replace each other in order. Fields split on `&` only (`arg_separator.input`).
   See [input limits](#input-limits) for what is bounded.
-- **`$_POST`** — an `application/x-www-form-urlencoded` request body parsed the
+- **`$_POST`** — the `application/x-www-form-urlencoded` body of a `POST` request, parsed the
   same way; a `multipart/form-data` body also fills `$_POST` from its text fields, with
   the same rules (`name="a[b]"` nests, a repeated name keeps its last value).
-  Other content types leave `$_POST` empty — read the raw body via `php://input`.
+  Other content types leave `$_POST` empty — read the raw body via `php://input`. So do
+  other methods, as in PHP: use [`request_parse_body()`](#request-parse-body) for them.
 - **`$_FILES`** — `multipart/form-data` file uploads, each as
   `['name' => …, 'full_path' => …, 'type' => …, 'tmp_name' => …, 'error' => 0, 'size' => …]`,
   with PHP's rules (`php -S` 8.5 was the reference):
@@ -201,6 +203,11 @@ answer `false`, where PHP answers `''` and `'EGPCS'`.
 - **`php://input`** — `file_get_contents('php://input')` returns the raw request
   body (e.g. a JSON payload). An empty body returns `false`.
 
+A superglobal can be aliased (`$session = &$_SESSION`) and passed to a by-reference parameter
+in any scope: writes through the alias or the parameter reach the superglobal. Putting such a
+reference inside an array or a property (`['s' => &$_SESSION]`) still stores a copy, as it does
+for any other global variable.
+
 ```php
 <?php
 echo "Hello, " . ($_GET['name'] ?? 'world') . "!\n";
@@ -208,6 +215,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     echo "Raw body: " . file_get_contents('php://input') . "\n";
 }
 ```
+
+<a id="request-parse-body"></a>
+**`request_parse_body(?array $options = null): array`** parses the body of any method, and returns
+`[$post, $files]` without touching `$_POST` or `$_FILES`:
+
+```php
+<?php
+if ($_SERVER['REQUEST_METHOD'] === 'PUT') {
+    [$post, $files] = request_parse_body(['max_input_vars' => 50]);
+    echo $post['title'], ' ', count($files);
+}
+```
+
+It can read the body once, throws PHP's `RequestParseBodyException` for a content type or a body
+it cannot parse, and `ValueError` for a wrong option. The options `post_max_size`,
+`max_file_uploads`, `max_input_vars`, `max_multipart_body_parts` and `upload_max_filesize` replace
+the server's limits for one call. Without them, the limits come from `--max-body-size`,
+`--max-file-uploads` and `--ini max_input_vars`; there is no default `upload_max_filesize`. Outside
+`--web`, there is no request, and the function throws as it does in the PHP CLI.
 
 See `examples/web-request/` for a runnable demo covering `$_SERVER`, `$_GET`,
 `$_POST`, and `php://input`.
@@ -227,21 +253,48 @@ behaving as they do under PHP-FPM:
     replaces earlier ones; pass `$replace = false` to send duplicates.
   - A `"HTTP/1.1 404 ..."` or `"Status: 404 ..."` line sets the status code
     instead of adding a header.
-  - A `"Location: ..."` header also sets the status to `302`, unless the status
-    is already `201`/`3xx` or the third `$response_code` argument overrides it.
+  - A `"Location: ..."` header also sets the status to `302`, or to `303` for an HTTP/1.1
+    request with a method other than `GET` and `HEAD`, unless the status is already `201`/`3xx`
+    or the third `$response_code` argument overrides it. `WWW-Authenticate` sets `401`.
+  - A line that holds a second header or a NUL byte is refused with PHP's warning.
   - The third `$response_code` argument, when non-zero, forces the status.
-- **`setcookie(...)` / `setrawcookie(...)`** — emit a `Set-Cookie` header (the
-  classic positional signature `name, value, expires, path, domain, secure,
-  httponly`). `setcookie()` percent-encodes the value; `setrawcookie()` does not.
-  Multiple calls produce multiple `Set-Cookie` headers.
+- **`header_remove(?string $name = null): void`** — removes the pending headers with
+  that name, compared without case, or every pending header when `$name` is omitted
+  or `null`. This includes `Set-Cookie` headers. The status is kept: after
+  `header('Location: /x')`, removing `Location` leaves `302`. A name that contains a
+  colon removes nothing and raises PHP's "Header to delete may not contain colon."
+  warning.
+- **`headers_list(): array`** — returns the pending headers in the order they will be
+  sent, each line spelled as the program wrote it, without trailing whitespace. It starts
+  with the `X-Powered-By` header PHP adds. In a
+  program built without `--web`, it is always empty, as in the PHP CLI, and
+  `header_remove()` does nothing.
+- **`headers_sent(&$filename = null, &$line = null): bool`** — tells whether the
+  headers are sent, and writes the file and line of the first output, or `""` and `0`
+  when there is none.
+- **`setcookie(string $name, string $value = "", array|int $expires_or_options = 0,
+  string $path = "", string $domain = "", bool $secure = false, bool $httponly = false): bool`**
+  — adds a `Set-Cookie` header with the value percent-encoded. `setrawcookie()` takes the
+  same arguments and leaves the value alone. An options array accepts `expires`, `path`,
+  `domain`, `secure`, `httponly`, `samesite` and, from PHP 8.5, `partitioned`, in any
+  case. An empty value deletes the cookie. An invalid name, value or option throws PHP's
+  `ValueError`, and the result is `false` once the headers are sent.
+- **`ob_gzhandler(string $data, int $flags): string|false`** — pass it to `ob_start()` to
+  compress the page with `gzip` or `deflate`, whichever the client's `Accept-Encoding`
+  allows first. It adds `Content-Encoding` and `Vary`. Each `ob_flush()` sends the
+  text so far in a form the client can decode at once.
 
-In the default `worker` model, calling `header()` (or `setcookie()`) **after**
-producing output is accepted because the whole response is buffered until the
-handler returns. In `pool` and `request`, output streams immediately: the first
-body byte commits status and headers, and later header/status mutations are
-ignored with PHP-style "headers already sent" diagnostics. `flush()` commits them
-the same way without writing a body, so the client gets the status and headers
-before a slow handler produces output (see `examples/web-flush/`).
+All of these work the same from `eval()` and from compiled code, on the same response.
+
+As in PHP, the first output sends the headers in every model: a later `header()`,
+`header_remove()`, `setcookie()` or `http_response_code()` changes nothing and raises
+PHP's "headers already sent" warning, which names the file and line where the output
+started. `headers_list()` still returns what was sent. Buffer the output with
+`ob_start()` to edit headers later. For output that starts inside an `eval()`,
+the file is PHP's `app.php(12) : eval()'d code`. `flush()` sends the headers the
+same way without writing a body. In `pool` and `request`, the client then gets the status
+and headers before a slow handler produces output (see `examples/web-flush/`); the default
+`worker` model buffers the whole response until the handler returns.
 
 ```php
 <?php
@@ -254,8 +307,26 @@ if (!isset($_GET['id'])) {
 }
 ```
 
-`Content-Type` is **not** set automatically — the program chooses it (PHP-FPM
-defaults to `text/html`; elephc-web sets nothing unless you call `header()`).
+As in PHP, a response starts with `X-Powered-By: PHP/<version>` and gets
+`Content-type: text/html; charset=UTF-8` when the program sends no `Content-Type` of its own.
+Three startup settings change that, with PHP's names:
+
+- `--ini expose_php=0` drops `X-Powered-By`; so does `header_remove('X-Powered-By')`.
+- `--ini default_mimetype=…` and `--ini default_charset=…` choose the default type. An empty
+  `default_mimetype` sends none. Both can also change during a request, with `ini_set()`.
+- `--ini output_buffering=4096` opens every request with a buffer of that size (`On` for one
+  without a limit), so headers can still change until it fills.
+
+Remove a header set earlier, and inspect what will be sent:
+
+```php
+<?php
+header('X-Debug: on');
+header('X-Powered-By: elephc');   // replaces PHP's
+header_remove('x-debug');
+$pending = headers_list();        // ["X-Powered-By: elephc"]
+header_remove();                  // nothing is left to send
+```
 
 See `examples/web-response/` for a runnable demo.
 
@@ -331,6 +402,9 @@ request N+1 sees the same PHP environment request N did:
 - **Assertion directives and `highlight.*` colours**: `zend.assertions`, the
   `assert.*` directives and the `highlight.*` colours return to their startup
   values, like the two directives above.
+- **The process environment**: every `putenv()` is undone at the end of its request.
+- **What `eval()` declared**: functions, classes and constants declared by evaluated code
+  end with their request.
 - **Tick functions, shutdown functions and the last error**: the functions
   registered with `register_tick_function()` and the tick counter are dropped,
   the `register_shutdown_function()` queue is emptied after it ran, and
@@ -470,7 +544,8 @@ for the full function reference.
 
 The serve loop, per-request fresh state, request input (`$_SERVER` / `$_GET` /
 `$_POST` / `$_COOKIE` / `$_REQUEST` / `$_ENV` / `$_FILES` / `php://input`),
-response control (`http_response_code()` / `header()` / `setcookie()`), and
+response control (`http_response_code()` / `header()` / `header_remove()` /
+`headers_list()` / `setcookie()`), and
 sessions (`session_start()` / `$_SESSION` / `session_write_close()`) are
 available. The following are not yet available:
 
@@ -485,6 +560,8 @@ available. The following are not yet available:
   `SIGINT`/`SIGTERM` terminate workers promptly. The application lifecycle drains
   active requests before shutdown.
 - **Worker mode does not stream responses** — `pool` and `request` do.
+- **An uncaught exception answers `500` without PHP's report in the body**, whatever
+  `display_errors` says. `set_exception_handler()` still runs and may write its own response.
 - **Execution is intentionally unbounded when `--max-execution-time 0`** — a
   handler that never returns keeps its process slot while its client remains
   connected. Client disconnect and response-write timeout cancellation still

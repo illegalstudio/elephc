@@ -27,7 +27,7 @@ echo ":done";
 "#);
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "buffered:done");
-    assert_eq!(output.stderr.matches("Warning: header(): Cannot modify header information - headers already sent").count(), 1, "{}", output.stderr);
+    assert_eq!(output.stderr.matches("Warning: Cannot modify header information - headers already sent by (output started at ").count(), 1, "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
@@ -45,9 +45,9 @@ echo "ready";
     assert_eq!(output.stdout, "ready");
     // The first warning's display copy starts output, exactly like php, so the later
     // header() calls report the already-sent outcome instead of re-validating their value.
-    assert!(output.stderr.contains("Warning: header(): Header may not contain NUL bytes"), "{}", output.stderr);
+    assert!(output.stderr.contains("Warning: Header may not contain NUL bytes"), "{}", output.stderr);
     assert_eq!(
-        output.stderr.matches("Warning: header(): Cannot modify header information - headers already sent").count(),
+        output.stderr.matches("Warning: Cannot modify header information - headers already sent by (output started at ").count(),
         2,
         "{}",
         output.stderr

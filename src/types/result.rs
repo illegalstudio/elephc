@@ -207,10 +207,17 @@ pub struct CheckResult {
     /// keep every declared class and the SPL hooks on this fact (`Module::can_hydrate_objects`);
     /// a literal `eval()` is tracked by the eval-demand analysis instead.
     pub program_names_unserialize: bool,
+    /// Whether user code names a builtin that reports where output started, by a call, a callable
+    /// string or a first-class callable (`Module::observes_output_start`).
+    pub program_names_output_observer: bool,
     /// Literal names a compiled `define()` declares anywhere in the checked source, including
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.
     pub native_defined_constants: HashSet<String>,
+    /// Where the reads of each of those constants take its value from.
+    pub(crate) define_storage: HashMap<String, crate::types::define_storage::DefineStorage>,
+    /// Type a read of each cell-backed constant unboxes to.
+    pub define_types: HashMap<String, PhpType>,
     pub global_env: TypeEnv,
     pub functions: HashMap<String, FunctionSig>,
     pub function_attribute_names: HashMap<String, Vec<String>>,

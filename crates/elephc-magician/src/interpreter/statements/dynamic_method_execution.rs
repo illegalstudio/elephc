@@ -145,6 +145,10 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
     // the mode of the fragment that declared this method.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(method.strict_types());
+    let site = SiteGuard::enter(
+        method.source_file(),
+        method.source_location().map_or(1, |location| location.start_line()),
+    );
     let result = with_runtime_owners(&evaluated_args, || {
         with_runtime_scope_owners(&mut method_scope, |scope| {
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
@@ -177,6 +181,7 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
         ),
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -306,6 +311,10 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
     // the mode of the fragment that declared this method.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(method.strict_types());
+    let site = SiteGuard::enter(
+        method.source_file(),
+        method.source_location().map_or(1, |location| location.start_line()),
+    );
     let result = with_runtime_owners(&evaluated_args, || {
         with_runtime_scope_owners(&mut method_scope, |scope| {
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
@@ -338,6 +347,7 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
         ),
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,

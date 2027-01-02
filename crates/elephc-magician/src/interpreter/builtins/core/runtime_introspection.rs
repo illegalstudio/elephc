@@ -70,7 +70,10 @@ fn eval_runtime_introspection_result(
         "get_error_handler" => eval_get_error_handler(args, context, values),
         "get_exception_handler" => eval_get_exception_handler(args, context, values),
         "trigger_error" | "user_error" => eval_trigger_error(args, context, values),
-        "get_defined_constants" => eval_get_defined_constants(args, context, values),
+        "get_defined_constants" => {
+            let listing = eval_get_defined_constants(args, context, values)?;
+            eval_request_constants(listing, context, values)
+        }
         "get_defined_functions" => eval_get_defined_functions(args, context, values),
         "get_defined_vars" => eval_get_defined_vars(args, context, scope, values),
         "get_extension_funcs" => eval_get_extension_funcs(args, context, values),
@@ -356,7 +359,7 @@ fn record_last_error(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_site();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
     values.record_last_error(level, message, file, line)
@@ -404,7 +407,7 @@ fn format_user_error(
         E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Notice",
     };
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_site();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
     format!("{category}: {message} in {file} on line {line}\n")
@@ -419,7 +422,7 @@ fn dispatch_user_error_handler(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let (call_file, _, call_line, _) = context.call_site();
+    let (call_file, call_line) = context.diagnostic_site();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
     let callback_args = vec![
@@ -473,6 +476,21 @@ fn dispatch_user_error_handler(
     let falls_through = values.type_tag(result)? == EVAL_TAG_BOOL && !values.truthy(result)?;
     values.release(result)?;
     Ok(!falls_through)
+}
+
+/// Lets a compiled `--web` host settle the request's `SID` entry of a constant listing.
+fn eval_request_constants(
+    listing: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let settle = "__elephc_session_sid_listing";
+    if context.native_function(settle).is_none() {
+        return Ok(listing);
+    }
+    let settled = eval_host_prelude_values_result(settle, &[listing], context, values);
+    values.release(listing)?;
+    settled
 }
 
 /// Returns eval-visible user constants, optionally nested under PHP's `user` category.

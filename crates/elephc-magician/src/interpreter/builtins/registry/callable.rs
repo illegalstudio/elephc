@@ -133,7 +133,9 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
                 }
             }
             forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
-                eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
+                let strict = strict_user_callback(&callback, context);
+                let callback = strict.as_ref().unwrap_or(&callback);
+                eval_evaluated_callable_with_call_array_args(callback, evaluated_args, context, values)
             })
         })
     })
@@ -181,8 +183,9 @@ pub(in crate::interpreter) fn eval_call_user_func_values_as(
             }
         }
         forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
+            let strict = strict_user_callback(&callback, context);
             eval_evaluated_callable_with_call_user_func_values(
-                &callback,
+                strict.as_ref().unwrap_or(&callback),
                 callback_args.to_vec(),
                 context,
                 values,
