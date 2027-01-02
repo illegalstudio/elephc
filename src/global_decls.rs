@@ -48,6 +48,7 @@ use crate::span::Span;
 struct GlobalScan {
     names: HashSet<String>,
     writes: HashSet<String>,
+    null_stores: HashSet<String>,
     dynamic_key: Option<Span>,
 }
 
@@ -60,6 +61,19 @@ pub(crate) fn collect_global_var_names(statements: &[Stmt]) -> HashSet<String> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.names
+}
+
+/// Collects the `global`-declared names that some body in `statements` assigns literal `null`.
+///
+/// A null store into a program-global cell is visible to every other body that declares the
+/// name `global`, so the checker seeds such a global's local type as nullable inside functions
+/// (issue #3268). Names the scan sees only in a null assignment are filtered out at the end:
+/// the name must also be declared `global` somewhere.
+pub(crate) fn collect_global_null_store_names(statements: &[Stmt]) -> HashSet<String> {
+    let mut scan = GlobalScan::default();
+    collect_in_body(statements, &mut scan);
+    scan.null_stores.retain(|name| scan.names.contains(name));
+    scan.null_stores
 }
 
 /// Collects the literal names assigned through `$GLOBALS['name']` anywhere in `statements`.
@@ -208,9 +222,14 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::ExprStmt(expr)
         | StmtKind::Return(Some(expr))
         | StmtKind::Include { path: expr, .. } => collect_in_expr(expr, scan),
-        StmtKind::Assign { value, .. }
-        | StmtKind::TypedAssign { value, .. }
-        | StmtKind::ConstDecl { value, .. }
+        StmtKind::Assign { name, value }
+        | StmtKind::TypedAssign { name, value, .. } => {
+            if matches!(&value.kind, ExprKind::Null) {
+                scan.null_stores.insert(name.clone());
+            }
+            collect_in_expr(value, scan);
+        }
+        StmtKind::ConstDecl { value, .. }
         | StmtKind::ListUnpack { value, .. }
         | StmtKind::ArrayPush { value, .. }
         | StmtKind::StaticPropertyAssign { value, .. }
@@ -359,6 +378,11 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
         } => {
             collect_in_body(prelude, scan);
             collect_globals_write_root(target, scan);
+            if matches!(&value.kind, ExprKind::Null) {
+                if let ExprKind::Variable(name) = &target.kind {
+                    scan.null_stores.insert(name.clone());
+                }
+            }
             collect_in_expr(target, scan);
             collect_in_expr(value, scan);
             if let Some(result_target) = result_target {
