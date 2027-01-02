@@ -17,6 +17,8 @@
 mod mixed_inc_dec_in_place;
 #[path = "runtime_gc/case_transform_owners.rs"]
 mod case_transform_owners;
+#[path = "runtime_gc/boxed_loop_entries.rs"]
+mod boxed_loop_entries;
 #[path = "runtime_gc/borrowed_numeric.rs"]
 mod borrowed_numeric;
 #[path = "runtime_gc/print_r_capture.rs"]

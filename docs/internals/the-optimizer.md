@@ -60,6 +60,11 @@ object-typed local to `C|null` so the post-branch join still sees the null (the 
 `$c = new C(); if ($b) { $c = null; }`, where `merged_assignment_type` would otherwise absorb the
 `Void`). Drivers must pass `check.nullable_property_read_sites.clone()` as the fourth argument,
 exactly like `branch_boxed_store_sites`: omitting it re-admits the sink and aborts the backend.
+A tail after a `switch` with a `default` is copied before each `break` that ends a case body, or ends
+a branch of an `if` ending it. When any other `break` can leave the switch
+(`case 0: if ($c) { break; } default: …`, or one inside a `try`), the tail stays after the switch:
+that `break` would skip the copies, or run one before a `finally` body or under the wrong `catch`
+(`every_break_can_take_tail` in `src/optimize/control/dce/tail.rs`).
 `propagate_constants` takes the mixed-storage local NAMES for a related reason:
 it must not substitute a literal for a read of a local the checker boxed as `mixed`.
 It also consumes `CheckResult::buffer_read_sites`: indexed reads proven to use

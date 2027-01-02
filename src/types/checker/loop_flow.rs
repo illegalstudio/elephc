@@ -37,11 +37,12 @@ pub(super) struct LoopFlowFrame {
 }
 
 /// One entry of the body-wide loop event log: a variable read, an accepted `?int &$v` binding, or
-/// a completed store of a value that may be `null`.
+/// a completed store of a value that may be `null` or that only a boxed cell can hold.
 pub(crate) enum LoopEvent {
     Read(String, Span),
     TaggedRefAccept(String, Span),
     NullStore(String),
+    MixedStore(String),
 }
 
 /// Returns whether a stored value of flow type `ty` may be `null`.
@@ -127,7 +128,7 @@ impl Checker {
                         frame.tagged_ref_accepts.push((name.clone(), *span));
                     }
                 }
-                LoopEvent::NullStore(_) => {}
+                LoopEvent::NullStore(_) | LoopEvent::MixedStore(_) => {}
             }
         }
     }
@@ -151,14 +152,17 @@ impl Checker {
     ///
     /// `marker` is taken after the loop's stabilizer ran, because the stabilizer types the body
     /// without its guards. The log keeps the events of nested loops, so an enclosing loop sees
-    /// them too, while a closure body logs into its own (`enter_local_binding_scope`).
+    /// them too, while a closure body logs into its own (`enter_local_binding_scope`). The boxed
+    /// stores of the same span are published with them.
     pub(super) fn publish_loop_null_stores(&mut self, loop_span: Span, marker: usize) {
+        self.publish_loop_mixed_entries(loop_span, marker);
         let start = marker.min(self.loop_event_log.len());
         let stored: HashSet<String> = self.loop_event_log[start..]
             .iter()
             .filter_map(|event| match event {
                 LoopEvent::NullStore(name) => Some(name.clone()),
-                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..) => None,
+                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..)
+                | LoopEvent::MixedStore(_) => None,
             })
             .collect();
         if stored.is_empty() {

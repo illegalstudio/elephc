@@ -356,7 +356,20 @@ the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
 stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
 property read whose final type may be `null`, because an inferred method return or
 an untyped property can settle after the function holding the loop was checked.
-The checker's own type of the local does not change.
+The checker's own type of the local does not change for such a store alone.
+
+A value only a boxed cell can hold (`mixed`, or a union of different scalars) does change it.
+In `for (…) { if ($i == 1) { return $x; } $x = $v; }` with `$x` an `int` and `$v` a
+`mixed`, the `return` reads what an earlier iteration stored, so typing it from the
+raw entry made the function return `int` and cast the value. The stabilizer cannot
+decide this before the body check, when `mixed` often only means "not known yet".
+The body check logs each such store instead, `src/types/checker/loop_mixed_entries.rs`
+records the raw scalar entries they reach, and the driver of the function, method or
+top level walks the body again with those locals `mixed` at the loop head. Recorded
+locals only grow between walks, which bounds the repetition. Integer arithmetic does
+not count, although it is typed `mixed` because it may overflow to a float: counting
+loops keep their raw storage. That includes reading such a result back through a local
+and calling a closure that only returns arithmetic on its parameters.
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards

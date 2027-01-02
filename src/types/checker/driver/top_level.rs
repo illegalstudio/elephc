@@ -32,10 +32,15 @@ impl Checker {
         &mut self,
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
+        self.forget_loop_mixed_entries(crate::types::TOP_LEVEL_SCOPE);
         loop {
             let denials = self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE);
+            let entries = self.loop_mixed_entries_within(crate::types::TOP_LEVEL_SCOPE);
             let result = self.check_top_level_program_walk(program);
-            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
+            // A walk that reported errors is kept: another one could hide a rejected store.
+            let settled = self.loop_mixed_entries_within(crate::types::TOP_LEVEL_SCOPE) == entries
+                || result.1.iter().any(|errors| !errors.is_empty());
+            if settled && self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
                 return result;
             }
         }

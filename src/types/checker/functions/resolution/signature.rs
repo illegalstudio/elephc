@@ -32,7 +32,8 @@ impl Checker {
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
     /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
-    /// when a call inside it collected a variadic tail the current container cannot hold.
+    /// when a call inside it collected a variadic tail the current container cannot hold, and when
+    /// a walk found a loop whose later iterations read a boxed value (`loop_mixed_entries`).
     ///
     /// The same happens when a recursive call passed types the walk's other parameters do not
     /// cover (`record_in_flight_param_types`). Each repetition widens a parameter towards
@@ -48,8 +49,10 @@ impl Checker {
         mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
+        self.forget_loop_mixed_entries(name);
         loop {
             let denials = self.promotable_view_denials_within(name);
+            let entries = self.loop_mixed_entries_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
             let joined = self.in_flight_param_types.remove(name);
             let widened = joined.is_some();
@@ -63,7 +66,9 @@ impl Checker {
             if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
                 continue;
             }
-            if self.promotable_view_denials_within(name) == denials {
+            // A failed walk is kept: another one could hide the store it rejected.
+            let settled = result.is_err() || self.loop_mixed_entries_within(name) == entries;
+            if settled && self.promotable_view_denials_within(name) == denials {
                 let return_type = result?;
                 if !self.placeholder_return_readers.contains_key(name) {
                     return Ok(return_type);

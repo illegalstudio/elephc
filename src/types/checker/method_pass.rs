@@ -121,6 +121,7 @@ impl Checker {
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
             let view_denials_before_pass = self.promotable_view_denied.len();
+            let loop_entries_before_pass = self.loop_mixed.found();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -298,6 +299,7 @@ impl Checker {
                             .collect();
                     let return_facts = crate::optimize::ReturnBoundaryFacts::new(method.return_type.as_ref(),
                         method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body);
+                    let loop_entries_before_walk = self.loop_mixed.clone();
                     let body_walk = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
                         method_ref_params,
                         method_param_names,
@@ -320,6 +322,8 @@ impl Checker {
                     self.end_promotable_walk(&method_scope);
                     body_walk?;
                     let method_has_errors = !method_errors.is_empty();
+                    // Another pass over entries of a failed walk could hide the store it rejected.
+                    if method_has_errors { self.loop_mixed = loop_entries_before_walk; }
                     pass_errors.extend(method_errors);
 
                     if !method_has_errors {
@@ -334,9 +338,12 @@ impl Checker {
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // A pass that denied a view, or found a loop head to type `mixed`, is never the kept
+            // one, and it does not spend the class stability budget: both sets only grow, so these
+            // extra passes are bounded.
+            if self.promotable_view_denied.len() != view_denials_before_pass
+                || self.loop_mixed.found() != loop_entries_before_pass
+            {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

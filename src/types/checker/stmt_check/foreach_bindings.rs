@@ -47,6 +47,8 @@ impl Checker {
         if crate::types::checker::type_may_be_null(&value_type) {
             self.record_null_store(value_name);
         }
+        self.record_mixed_store(value_name, &value_type, true, None);
+        if let Some((name, ty)) = &key { self.record_mixed_store(name, ty, true, None); }
         env.insert(value_name.to_string(), value_type);
         self.definitely_bound_locals.insert(value_name.to_string());
         if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }

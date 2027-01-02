@@ -243,6 +243,8 @@ pub(super) fn stabilize_loop_storage(
         }
     }
     contracts.extend(nullable_scalars.into_iter().map(|name| (name, PhpType::Mixed)));
+    // A boxed value an earlier walk of this body saw stored reaches the next iteration's reads.
+    checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &mut contracts);
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {
