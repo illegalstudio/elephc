@@ -69,6 +69,27 @@ fn may_hold_array_operand(expr: &Expr) -> bool {
         )
 }
 
+/// Returns whether `<`, `<=`, `>`, `>=` or `<=>` may meet an object beside a string, the pair PHP
+/// orders through the object's `__toString()`. A literal number, bool or null rules it out.
+fn ordering_may_convert_object(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship)
+        && comparison_may_convert_object(left, right)
+}
+
+/// Returns whether matching a `switch` subject against its conditions may run a `__toString()`.
+pub(super) fn switch_may_convert_object(subject: &Expr, cases: &[(Vec<Expr>, Vec<Stmt>)]) -> bool {
+    string_conversions_available()
+        && cases.iter().flat_map(|(patterns, _)| patterns)
+            .any(|pattern| comparison_may_convert_object(subject, pattern))
+}
+
+/// Returns whether two compared operands may hold an object and a string, directly or in arrays.
+pub(super) fn comparison_may_convert_object(left: &Expr, right: &Expr) -> bool {
+    let text = |expr: &Expr| matches!(expr.kind, ExprKind::StringLiteral(_));
+    let fits = |expr: &Expr| text(expr) || !literal_scalar_operand(expr);
+    fits(left) && fits(right) && !(text(left) && text(right))
+}
+
 /// Excludes literal scalar operands while retaining operations that can dispatch object handlers.
 pub(super) fn internal_arithmetic_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
     matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow)
@@ -84,6 +105,11 @@ pub(super) fn literal_scalar_operand(expr: &Expr) -> bool {
 /// Reads the closed-world capability flag installed for callable summaries and DCE.
 fn internal_object_operators_available() -> bool {
     with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| metadata.has_internal_object_operators))
+}
+
+/// Reads whether the program can declare a class whose `__toString()` runs during a comparison.
+fn string_conversions_available() -> bool {
+    with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| metadata.has_string_conversions))
 }
 
 /// Native boolean and array conversions can reject a SimpleXML object without a node.
@@ -432,6 +458,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 && (!literal_scalar_operand(left) || !literal_scalar_operand(right))
             {
                 // Object-to-number warnings can call a handler that mutates globals or throws.
+                operands.with_side_effects().with_may_throw().with_writes_globals()
+            } else if string_conversions_available() && ordering_may_convert_object(left, op, right) {
+                // Ordering an object beside a string runs its `__toString()`.
                 operands.with_side_effects().with_may_throw().with_writes_globals()
             } else if binary_op_may_throw(op, right)
                 || array_arithmetic_candidate(left, op, right)

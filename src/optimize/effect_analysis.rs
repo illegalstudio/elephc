@@ -324,10 +324,26 @@ fn collect_program_instance_method_bodies<'a>(
 pub(super) fn collect_instance_dispatch_metadata(stmts: &[Stmt]) -> InstanceDispatchMetadata {
     let mut metadata = InstanceDispatchMetadata {
         has_dynamic_class_barrier: crate::ir_lower::body_contains_eval_call(stmts),
+        has_string_conversions: declares_to_string(stmts),
         ..InstanceDispatchMetadata::default()
     };
     collect_instance_dispatch_metadata_into(stmts, &mut metadata);
     metadata
+}
+
+/// Returns whether a class or trait of the program declares `__toString()`, or `eval()` can add one.
+pub(super) fn declares_to_string(stmts: &[Stmt]) -> bool {
+    /// Searches the declarations of one statement block.
+    fn declared(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|stmt| match &stmt.kind {
+            StmtKind::ClassDecl { methods, .. } | StmtKind::TraitDecl { methods, .. } => methods
+                .iter()
+                .any(|method| php_symbol_key(&method.name) == "__tostring"),
+            StmtKind::NamespaceBlock { body, .. } => declared(body),
+            _ => false,
+        })
+    }
+    declared(stmts) || crate::ir_lower::body_contains_eval_call(stmts)
 }
 
 /// Recursively adds class declarations from one statement block to dispatch metadata.

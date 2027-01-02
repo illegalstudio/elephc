@@ -339,7 +339,7 @@ Current dead-code-elimination coverage includes:
 - shadowed `catch` clauses whose exception types are already fully covered by earlier handlers, including all later handlers after `catch (Throwable ...)`
 - implicit destructor execution routed through that same typed model, so a `__destruct` that throws keeps the handler it can actually reach (see "Destructor throws" below)
 - repeated scalar literals dropped from later `switch` labels and `match` conditions, with a case left without labels folded into a previous case that falls through; any other repeated condition is kept, because evaluating it again can have effects or give another value
-- a `switch` with a condition whose evaluation is observable keeps every condition and its shape in the DCE pass, and loses the outer guards that condition can invalidate; its bodies are still optimized
+- a `switch` with a condition whose evaluation is observable, or whose comparison can run a declared `__toString()`, keeps every condition and its shape in the DCE pass, and loses the outer guards that condition can invalidate; its bodies are still optimized
 - internal `if` regions pruned when outer pure variable guards or strict boolean checks already determine a nested branch outcome, with guard invalidation on relevant local writes to stay conservative
 - guard-based pruning now also understands simple pure `&&` / `||` combinations, so contradictions like `if ($a && $b) { if (!$a || !$b) ... }` can be removed without needing constant folding first
 - loose equality and safe relational-comparison complements now feed the same guard model, so nested checks like `$x == 0` followed by `$x != 0`, or `$x > 10` followed by `$x <= 10`, can be pruned when the outer branch proves the contradiction

@@ -31,6 +31,8 @@
 //!   beyond 2^53 can compare equal there where PHP compares them exactly. Two STRINGS
 //!   no longer share that deviation: `__rt_str_smart_cmp` classifies each side and
 //!   compares two integer strings as `zend_long`.
+//! - An object against a string compares through `__rt_object_string_compare`, which runs its
+//!   `__toString()`; an object without one ranks above the string.
 //! - Known deviations: arrays, objects, resources and callables only rank above the
 //!   scalar tags and compare equal to each other.
 
@@ -238,6 +240,33 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- containers, objects, resources and callables --
     emitter.label("__rt_pcmp_nonscalar");
+    // -- an object beside a string compares through its __toString(), when it has one --
+    emitter.instruction("cmp x0, #6");                                          // is the left operand an object?
+    emitter.instruction("b.ne __rt_pcmp_string_object");                        // only the right operand can still be one
+    emitter.instruction("cmp x3, #1");                                          // is the right operand a string?
+    emitter.instruction("b.ne __rt_pcmp_ranked");                               // every other pair uses the coarse ranking
+    emitter.instruction("mov x0, x1");                                          // pass the left object
+    emitter.instruction("mov x1, x4");                                          // pass the right string pointer
+    emitter.instruction("mov x2, x5");                                          // pass the right string length
+    emitter.instruction("bl __rt_object_string_compare");                       // x0 = ordering of the object, x1 = not comparable
+    emitter.instruction("cbnz x1, __rt_pcmp_unordered");                        // an enum case is not comparable with a string
+    emitter.instruction("cmp x0, #0");                                          // normalize the three-way result onto the shared exits
+    emitter.instruction("b.lt __rt_pcmp_neg");                                  // the object's text sorts first
+    emitter.instruction("b.gt __rt_pcmp_pos");                                  // the string sorts first
+    emitter.instruction("b __rt_pcmp_zero");                                    // the object's text equals the string
+    emitter.label("__rt_pcmp_string_object");
+    emitter.instruction("cmp x0, #1");                                          // is the left operand a string?
+    emitter.instruction("b.ne __rt_pcmp_ranked");                               // every other pair uses the coarse ranking
+    emitter.instruction("cmp x3, #6");                                          // is the right operand an object?
+    emitter.instruction("b.ne __rt_pcmp_ranked");                               // every other pair uses the coarse ranking
+    emitter.instruction("mov x0, x4");                                          // pass the right object, keeping the string in x1/x2
+    emitter.instruction("bl __rt_object_string_compare");                       // x0 = ordering of the object, x1 = not comparable
+    emitter.instruction("cbnz x1, __rt_pcmp_unordered");                        // an enum case is not comparable with a string
+    emitter.instruction("cmp x0, #0");                                          // read the ordering with the operands exchanged
+    emitter.instruction("b.lt __rt_pcmp_pos");                                  // the object's text sorts first
+    emitter.instruction("b.gt __rt_pcmp_neg");                                  // the string sorts first
+    emitter.instruction("b __rt_pcmp_zero");                                    // the object's text equals the string
+    emitter.label("__rt_pcmp_ranked");
     emitter.instruction("orr x11, x9, x10");                                    // is exactly one operand a comparable scalar?
     emitter.instruction("cbz x11, __rt_pcmp_zero");                             // two non-scalars are reported equal (documented limitation)
     emitter.instruction("cbz x9, __rt_pcmp_pos");                               // a non-scalar left operand ranks above a scalar
@@ -588,6 +617,35 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- containers, objects, resources and callables --
     emitter.label("__rt_pcmp_nonscalar");
+    // -- an object beside a string compares through its __toString(), when it has one --
+    emitter.instruction("cmp rdi, 6");                                          // is the left operand an object?
+    emitter.instruction("jne __rt_pcmp_string_object");                         // only the right operand can still be one
+    emitter.instruction("cmp rcx, 1");                                          // is the right operand a string?
+    emitter.instruction("jne __rt_pcmp_ranked");                                // every other pair uses the coarse ranking
+    emitter.instruction("mov rdi, rsi");                                        // pass the left object
+    emitter.instruction("mov rsi, r8");                                         // pass the right string pointer
+    emitter.instruction("mov rdx, r9");                                         // pass the right string length
+    emitter.instruction("call __rt_object_string_compare");                     // rax = ordering of the object, rdx = not comparable
+    emitter.instruction("test rdx, rdx");                                       // is the object an enum case?
+    emitter.instruction("jnz __rt_pcmp_unordered");                             // an enum case is not comparable with a string
+    emitter.instruction("cmp rax, 0");                                          // normalize the three-way result onto the shared exits
+    emitter.instruction("jl __rt_pcmp_neg");                                    // the object's text sorts first
+    emitter.instruction("jg __rt_pcmp_pos");                                    // the string sorts first
+    emitter.instruction("jmp __rt_pcmp_zero");                                  // the object's text equals the string
+    emitter.label("__rt_pcmp_string_object");
+    emitter.instruction("cmp rdi, 1");                                          // is the left operand a string?
+    emitter.instruction("jne __rt_pcmp_ranked");                                // every other pair uses the coarse ranking
+    emitter.instruction("cmp rcx, 6");                                          // is the right operand an object?
+    emitter.instruction("jne __rt_pcmp_ranked");                                // every other pair uses the coarse ranking
+    emitter.instruction("mov rdi, r8");                                         // pass the right object, keeping the string in rsi/rdx
+    emitter.instruction("call __rt_object_string_compare");                     // rax = ordering of the object, rdx = not comparable
+    emitter.instruction("test rdx, rdx");                                       // is the object an enum case?
+    emitter.instruction("jnz __rt_pcmp_unordered");                             // an enum case is not comparable with a string
+    emitter.instruction("cmp rax, 0");                                          // read the ordering with the operands exchanged
+    emitter.instruction("jl __rt_pcmp_pos");                                    // the object's text sorts first
+    emitter.instruction("jg __rt_pcmp_neg");                                    // the string sorts first
+    emitter.instruction("jmp __rt_pcmp_zero");                                  // the object's text equals the string
+    emitter.label("__rt_pcmp_ranked");
     emitter.instruction("mov rax, r10");                                        // copy the left predicate for the combined tests
     emitter.instruction("or rax, r11");                                         // is exactly one operand a comparable scalar?
     emitter.instruction("jz __rt_pcmp_zero");                                   // two non-scalars are reported equal (documented limitation)

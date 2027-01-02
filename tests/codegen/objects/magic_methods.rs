@@ -674,6 +674,8 @@ fn test_example_magic_methods_compiles_and_runs() {
             "interp:  @ada\n",
             "concat:  @ada\n",
             "cast:    @ada\n",
+            "equal:   yes\n",
+            "before:  yes\n",
         )
     );
 }

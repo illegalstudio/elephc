@@ -46,10 +46,56 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::Lt
         | EvalBinOp::LtEq
         | EvalBinOp::Gt
-        | EvalBinOp::GtEq => values.compare(op, left, right),
-        EvalBinOp::Spaceship => values.spaceship(left, right),
+        | EvalBinOp::GtEq
+        | EvalBinOp::Spaceship => eval_compare_result(op, left, right, context, values),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Compares two borrowed operands, converting an object beside a string through its
+/// `__toString()` as PHP does. An object without one keeps the ordinary comparison table, and
+/// the identity operators never convert.
+pub(in crate::interpreter) fn eval_compare_result(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = if matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq) {
+        None
+    } else {
+        match (values.type_tag(left)?, values.type_tag(right)?) {
+            (EVAL_TAG_OBJECT, EVAL_TAG_STRING) => Some(left),
+            (EVAL_TAG_STRING, EVAL_TAG_OBJECT) => Some(right),
+            _ => None,
+        }
+    };
+    let text = match object {
+        Some(object) if eval_object_has_to_string(object, context, values)? => {
+            Some(eval_string_context_value(object, context, values)?)
+        }
+        _ => None,
+    };
+    let (left, right) = match text {
+        Some(text) if object == Some(left) => (text, right),
+        Some(text) => (left, text),
+        None => (left, right),
+    };
+    let result = if matches!(op, EvalBinOp::Spaceship) {
+        values.spaceship(left, right)
+    } else {
+        values.compare(op, left, right)
+    };
+    if let Some(text) = text {
+        if let Err(status) = release_expr_result(text, context, values) {
+            if let Ok(result) = result {
+                let _ = release_expr_result(result, context, values);
+            }
+            return Err(status);
+        }
+    }
+    result
 }
 
 /// Concatenates borrowed operands and releases any separate cells returned by object string hooks.

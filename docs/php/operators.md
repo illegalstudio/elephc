@@ -185,6 +185,23 @@ $b->x = 2;
 var_dump($a == $b);   // false
 ```
 
+An object beside a string compares through its `__toString()`, which runs on every
+comparison; the two strings then follow the numeric-string rules. This also applies to
+`<`, `<=`, `>`, `>=`, `<=>`, `switch`, loose `in_array()` and objects inside compared
+arrays. An object without `__toString()` is never equal to a string and orders above
+it, and an enum case is not comparable with one at all.
+
+```php
+<?php
+class Tag {
+    public function __construct(private string $name) {}
+    public function __toString(): string { return $this->name; }
+}
+var_dump(new Tag("php") == "php"); // true
+var_dump(new Tag("a") < "b");      // true
+var_dump(new stdClass() == "");    // false
+```
+
 Like PHP, `==` over a cyclic object graph throws `Error: Nesting level too deep -
 recursive dependency?`, and a `==` or `===` that nests deeper than the native
 stack allows throws `Error: Maximum call stack size reached during comparison`.

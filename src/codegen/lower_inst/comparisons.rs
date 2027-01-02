@@ -1090,10 +1090,23 @@ fn emit_runtime_ordering_compare(
     let right_direct = direct_ordering_scalar(ctx, rhs, rhs_ty)?;
     let left_box_temp = !is_mixed_like(lhs_ty) && left_direct.is_none();
     let right_box_temp = !is_mixed_like(rhs_ty) && right_direct.is_none();
+    // A box made here beside a boxed operand can face an object whose `__toString()` throws. At
+    // most one side qualifies, so a single cleanup record below both cells is enough.
+    let guarded_box = match (left_box_temp, right_box_temp) {
+        (true, false) if is_mixed_like(rhs_ty) => Some(16),
+        (false, true) if is_mixed_like(lhs_ty) => Some(0),
+        _ => None,
+    };
+    let guard_bytes = guarded_box
+        .map_or(0, |_| crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE);
+    abi::emit_reserve_temporary_stack(ctx.emitter, guard_bytes);
     stage_ordering_operand(ctx, lhs, lhs_ty, left_direct.is_some())?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     stage_ordering_operand(ctx, rhs, rhs_ty, right_direct.is_some())?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if let Some(owner) = guarded_box {
+        super::callable_guards::guard_saved_owner(ctx.emitter, 32, owner);
+    }
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1129,6 +1142,9 @@ fn emit_runtime_ordering_compare(
         Arch::AArch64 => abi::emit_push_reg(ctx.emitter, "x1"),
         Arch::X86_64 => abi::emit_push_reg(ctx.emitter, "rdx"),
     }
+    if guarded_box.is_some() {
+        super::callable_guards::unguard_saved_owner(ctx.emitter, 96);
+    }
     if left_box_temp {
         decref_mixed_temp_at(ctx, 80);
     }
@@ -1137,7 +1153,7 @@ fn emit_runtime_ordering_compare(
     }
     abi::emit_pop_reg(ctx.emitter, abi::secondary_scratch_reg(ctx.emitter));
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_release_temporary_stack(ctx.emitter, 64);
+    abi::emit_release_temporary_stack(ctx.emitter, 64 + guard_bytes);
     Ok(())
 }
 

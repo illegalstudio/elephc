@@ -391,7 +391,10 @@ pub(super) fn dce_switch_stmt(
     span: crate::span::Span,
     guards: &GuardState,
 ) -> Vec<Stmt> {
-    if switch_default_is_middle(&cases, &default) || switch_patterns_are_observable(&cases) {
+    if switch_default_is_middle(&cases, &default)
+        || switch_patterns_are_observable(&cases)
+        || switch_may_convert_object(&subject, &cases)
+    {
         return dce_switch_bodies_only(subject, cases, default, span, guards);
     }
     let subject = prune_expr(subject);
@@ -453,7 +456,7 @@ fn switch_default_is_middle(cases: &[(Vec<Expr>, Vec<Stmt>)], default: &Option<V
 
 /// Applies DCE to each body of a switch under the outer guards only, and keeps the switch shape
 /// untouched. Used when `default` sits between cases, so EIR lowering can place the bodies at
-/// their source positions, and when evaluating a condition is observable: every condition then
+/// their source positions, and when evaluating or comparing a condition is observable: each then
 /// has to run, and it may change the subject or a variable that a guard describes, so the outer
 /// guards it can invalidate are dropped. No case pruning, tail sinking, or guard fact is derived.
 fn dce_switch_bodies_only(
@@ -504,7 +507,10 @@ pub(super) fn dce_switch_stmt_with_tail(
     span: crate::span::Span,
     guards: &GuardState,
 ) -> Vec<Stmt> {
-    if switch_default_is_middle(&cases, &default) || switch_patterns_are_observable(&cases) {
+    if switch_default_is_middle(&cases, &default)
+        || switch_patterns_are_observable(&cases)
+        || switch_may_convert_object(&subject, &cases)
+    {
         let mut stmts = dce_switch_bodies_only(subject, cases, default, span, guards);
         stmts.extend(dce_block_with_guards(tail, guards.clone()));
         return stmts;

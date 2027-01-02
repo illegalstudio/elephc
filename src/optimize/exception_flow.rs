@@ -96,6 +96,8 @@ thread_local! {
 pub(super) struct ExceptionFlowAnalysis {
     /// Object arithmetic can throw independently of its operand expressions or divisor.
     has_internal_object_operators: bool,
+    /// Comparing an object with a string can run a `__toString()` that throws.
+    has_string_conversions: bool,
     hierarchy: ExceptionHierarchy,
     function_throws: HashMap<String, ThrownTypes>,
     /// Canonical function/method names declared `never`, consulted for implicit-end analysis.
@@ -499,6 +501,7 @@ impl ExceptionFlowAnalysis {
             reference_parameters,
             has_internal_object_operators: class_contexts.keys().any(|name|
                 elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some())),
+            has_string_conversions: super::effect_analysis::declares_to_string(program),
             hierarchy,
             function_throws: empty_summaries(function_bodies.keys()),
             never_callables: {
@@ -912,7 +915,10 @@ impl ExceptionFlowAnalysis {
                 for (patterns, body) in cases {
                     for pattern in patterns {
                         thrown = thrown.combined(operand(pattern));
-                        if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern) {
+                        if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern)
+                            || self.has_string_conversions
+                                && effects::comparison_may_convert_object(subject, pattern)
+                        {
                             thrown = thrown.combined(ThrownTypes::unknown());
                         }
                     }
@@ -1075,6 +1081,13 @@ impl ExceptionFlowAnalysis {
                 }
                 if effects::array_arithmetic_candidate(left, op, right) {
                     thrown = thrown.combined(ThrownTypes::exact("TypeError"));
+                }
+                if self.has_string_conversions
+                    && matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq
+                        | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship)
+                    && effects::comparison_may_convert_object(left, right)
+                {
+                    thrown = thrown.combined(ThrownTypes::unknown());
                 }
                 if matches!(op, BinOp::Concat) {
                     thrown = thrown

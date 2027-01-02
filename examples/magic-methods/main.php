@@ -73,3 +73,7 @@ echo "implode: " . implode(", ", $mixed) . "\n";
 echo "interp:  {$mixed[2]}\n";
 echo "concat:  " . $mixed[2] . "\n";
 echo "cast:    " . (string) $mixed[2] . "\n";
+
+// Comparing an object with a string runs __toString() too.
+echo "equal:   " . ($mixed[2] == "@ada" ? "yes" : "no") . "\n";
+echo "before:  " . (new User("ada") < "@bob" ? "yes" : "no") . "\n";

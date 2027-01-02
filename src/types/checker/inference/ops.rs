@@ -168,7 +168,7 @@ impl Checker {
                 // `__rt_php_compare`'s two-string leg already implements. Rejecting them
                 // made the ordinary character-range idiom (`$c >= '0' && $c <= '9'`) a
                 // compile error and pushed callers onto `ord()` (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = orders_as_strings(&lt, &rt) || orders_object_beside_string(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -208,7 +208,7 @@ impl Checker {
                 // `<=>` is the same ordering as `<` and `>`, only reported as -1/0/1, so it
                 // accepts the same two-string pair rather than leaving `"a" <=> "b"` a
                 // compile error while `"a" < "b"` works (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = orders_as_strings(&lt, &rt) || orders_object_beside_string(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -1760,6 +1760,26 @@ fn orders_as_strings(lt: &PhpType, rt: &PhpType) -> bool {
         (lt, rt),
         (PhpType::Str, PhpType::Str) | (PhpType::Str, PhpType::Mixed) | (PhpType::Mixed, PhpType::Str)
     )
+}
+
+/// Returns `true` when an ordering comparison has an object on one side and a string on the other,
+/// either of them possibly null or a union of the two kinds. `__rt_php_compare` runs the object's
+/// `__toString()`, and ranks an object without one above the string.
+fn orders_object_beside_string(lt: &PhpType, rt: &PhpType) -> bool {
+    let of_kinds = |ty: &PhpType, object: bool, string: bool| {
+        let fits = |member: &PhpType| match member {
+            PhpType::Object(_) => object,
+            PhpType::Str => string,
+            PhpType::Void => true,
+            _ => false,
+        };
+        match ty {
+            PhpType::Union(members) => members.iter().all(fits),
+            other => !matches!(other, PhpType::Void) && fits(other),
+        }
+    };
+    (of_kinds(lt, true, true) && of_kinds(rt, false, true))
+        || (of_kinds(lt, false, true) && of_kinds(rt, true, true))
 }
 
 /// Returns `true` if `ty` is a valid operand type for arithmetic operators (`+ - * / % **`).

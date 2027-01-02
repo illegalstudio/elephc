@@ -62,6 +62,7 @@ pub(crate) fn prune_switch_stmt(
     if cases.iter().all(|(_, body)| body.is_empty())
         && default.is_none()
         && !switch_patterns_are_observable(&cases)
+        && !switch_may_convert_object(&subject, &cases)
     {
         return expr_to_effect_stmt(subject);
     }

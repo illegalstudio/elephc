@@ -777,6 +777,8 @@ struct InstanceDispatchMetadata {
     classes: HashMap<String, InstanceClassMetadata>,
     /// Internal value classes can allocate or throw when arithmetic receives object operands.
     has_internal_object_operators: bool,
+    /// Ordering an object beside a string can run a `__toString()` the program declares.
+    has_string_conversions: bool,
     /// True when AST-level `eval()` can add subclasses beyond the declared hierarchy.
     has_dynamic_class_barrier: bool,
 }

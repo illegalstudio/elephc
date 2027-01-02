@@ -13,6 +13,9 @@
 //! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
+//! - `asort()`/`arsort()` can run PHP code too, when an object beside a string converts through
+//!   `__toString()`. They use the same boundary, and hold the table for the whole sort because
+//!   that method can also overwrite the sorted variable.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
 //!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
@@ -90,6 +93,10 @@ pub(super) const MODE_USER_VALUE: i64 = 6;
 /// the boxes borrowed, and releases them once the comparator returns.
 pub(super) const MODE_USER_BOXED_KEYS: i64 = 16;
 
+/// Mode bit of a value sort under PHP's own ordering, whose comparisons can run `__toString()`:
+/// the engine stages each pass like a user sort, and the entry holds the table meanwhile.
+pub(super) const MODE_STAGED: i64 = 32;
+
 /// Mode word for `uksort()` over a hash with `mixed` keys.
 pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED_KEYS;
 
@@ -111,8 +118,8 @@ pub fn emit_hash_sort(emitter: &mut Emitter) {
 /// Returns the value-sort entry points, whose mode word is fully known at emit time.
 pub(super) fn value_entry_points() -> [(&'static str, i64, &'static str); 2] {
     [
-        ("__rt_hash_asort", MODE_VALUE_ASCENDING, "sort a hash by value ascending"),
-        ("__rt_hash_arsort", MODE_VALUE_DESCENDING, "sort a hash by value descending"),
+        ("__rt_hash_asort", MODE_VALUE_ASCENDING | MODE_STAGED, "sort a hash by value ascending"),
+        ("__rt_hash_arsort", MODE_VALUE_DESCENDING | MODE_STAGED, "sort a hash by value descending"),
     ]
 }
 
@@ -146,7 +153,7 @@ const USER_BOXES: [usize; 2] = [64, 56];
 /// Frame offset of the caller's value of the box register.
 const USER_SAVED_BOX_REG: usize = 72;
 
-/// Emits a user-sort entry that runs the shared engine under an exception boundary.
+/// Emits a sort entry that runs the shared engine under an exception boundary.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
@@ -156,6 +163,8 @@ const USER_SAVED_BOX_REG: usize = 72;
 /// one order word per live entry and passes it to the engine in the third argument. If the
 /// comparator throws, the boundary frees that buffer, chains any exception that was already
 /// active, and rethrows; the table keeps the links of its last completed pass.
+///
+/// A `MODE_STAGED` value sort has no comparator and ignores the second and third arguments.
 pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64, description: &str) {
     let result = abi::int_result_reg(emitter);
     let table = abi::int_arg_reg_name(emitter.target, 0);
@@ -220,9 +229,15 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
             emitter.instruction("lsl x0, x0, #3");                              // convert the word count to bytes
         }
     }
+    let holds_table = mode & MODE_STAGED != 0;
     emitter.bl_c("malloc");
     abi::emit_branch_if_int_result_zero(emitter, "__rt_heap_allocation_failed");
     abi::store_at_offset(emitter, result, USER_BUFFER);
+    if holds_table {
+        // `__toString()` can overwrite the sorted variable: keep the table alive until the exit.
+        abi::load_at_offset(emitter, result, USER_TABLE);
+        abi::emit_call_label(emitter, "__rt_incref");
+    }
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::store_at_offset(emitter, result, USER_PENDING);
     for (symbol, offset) in [
@@ -256,6 +271,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
+    if holds_table {
+        abi::load_at_offset(emitter, result, USER_TABLE);
+        abi::emit_call_label(emitter, "__rt_decref_hash");
+    }
     abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
     abi::emit_frame_restore(emitter, USER_FRAME);
@@ -278,6 +297,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
+    if holds_table {
+        abi::load_at_offset(emitter, result, USER_TABLE);
+        abi::emit_call_label(emitter, "__rt_decref_hash");
+    }
     abi::load_at_offset(emitter, result, USER_PENDING);
     abi::load_at_offset(emitter, older, USER_PREVIOUS);
     abi::emit_call_label(emitter, "__rt_exception_chain");
@@ -356,7 +379,13 @@ mod tests {
             let engine = section(&asm, "__rt_hash_sort_links:\n");
             assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
             assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
-            for label in ["__rt_hash_uasort", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
+            for label in [
+                "__rt_hash_uasort",
+                "__rt_hash_uksort",
+                "__rt_hash_uksort_boxed",
+                "__rt_hash_asort",
+                "__rt_hash_arsort",
+            ] {
                 let what = format!("{name} {label}");
                 let entry = section(&asm, &format!("{label}:\n"));
                 let caught_label = format!("{label}_caught:");

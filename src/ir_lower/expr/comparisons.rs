@@ -133,7 +133,7 @@ fn lower_compare_values(
     } else if matches!(opcode, Op::ICmp) {
         lhs = coerce_to_int(ctx, lhs, left);
         rhs = coerce_to_int(ctx, rhs, right);
-    } else if matches!(opcode, Op::PhpRelCmp) && object_ordering {
+    } else if matches!(opcode, Op::PhpRelCmp | Op::Spaceship) && object_ordering {
         // The shared ordering helper dispatches on runtime tags. A plain object slot and a
         // null slot are not tagged; box them so `__rt_php_compare` sees their runtime kinds
         // instead of rejecting the operands.
@@ -152,11 +152,14 @@ fn lower_compare_values(
         None
     };
     let php_type = if matches!(op, BinOp::Spaceship) { PhpType::Int } else { PhpType::Bool };
-    let local_guards = if matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    let guards_operands = matches!(opcode, Op::LooseEq | Op::LooseNotEq)
+        || matches!(opcode, Op::PhpRelCmp | Op::Spaceship) && ordering_may_call_to_string(ctx, lhs, rhs);
+    let local_guards = if guards_operands {
         ctx.guard_owned_local_views(&[lhs, rhs], expr.span)
     } else { Vec::new() };
-    // Numeric conversion can call a throwing warning handler before operand cleanup.
-    let comparison_pins = if pin_operands && matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    // Numeric conversion can call a throwing warning handler before operand cleanup, and an object
+    // beside a string runs its `__toString()`.
+    let comparison_pins = if pin_operands && guards_operands {
         pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span)
     } else { Vec::new() };
     let result = ctx.emit_value(
@@ -180,6 +183,26 @@ fn lower_compare_values(
         release_binary_operand_temporary(ctx, rhs, expr.span);
     }
     result
+}
+
+/// Returns whether an ordering comparison can run a `__toString()` the program declares: one operand
+/// may hold an object while the other may hold a string. Programs without such a method keep their
+/// ordering comparisons free of exception bookkeeping.
+fn ordering_may_call_to_string(
+    ctx: &LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue,
+) -> bool {
+    let kinds = |value: ValueId| {
+        let ty = ctx.builder.value_php_type(value).codegen_repr();
+        let boxed = matches!(ty, PhpType::Mixed);
+        (boxed || matches!(ty, PhpType::Object(_)), boxed || matches!(ty, PhpType::Str))
+    };
+    let ((left_object, left_string), (right_object, right_string)) = (kinds(lhs.value), kinds(rhs.value));
+    (left_object && right_string || left_string && right_object)
+        && ctx.classes.values().any(|class| {
+            class.method_impl_classes.get("__tostring").is_some_and(|owner| {
+                ctx.classes.get(owner).is_some_and(|owner| !owner.is_internal)
+            })
+        })
 }
 
 /// Returns whether an operand carries a runtime tag that must select PHP's ordering rule.

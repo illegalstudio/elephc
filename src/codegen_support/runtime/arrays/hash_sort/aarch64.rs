@@ -22,18 +22,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emit_sort_triple(emitter);
 }
 
-/// Emits the four entry stubs that select a mode and tail-branch into the shared engine.
+/// Emits the entries; a key sort's stub selects a mode and tail-branches into the engine.
 ///
-/// A value sort knows its whole mode word at emit time. A key sort carries PHP's `$flags` in
-/// `x1`, so its stub only picks the direction and lets the shared resolver fold the flag word
-/// into the same register before the engine sees it.
+/// A value sort knows its whole mode word at emit time and runs under the boundary of a user
+/// sort. A key sort carries PHP's `$flags` in `x1`, so its stub only picks the direction and
+/// lets the shared resolver fold the flag word into the same register before the engine sees it.
 fn emit_entry_points(emitter: &mut Emitter) {
     for (label, mode, description) in super::value_entry_points() {
-        emitter.blank();
-        emitter.comment(&format!("--- runtime: {} ({}) ---", label, description));
-        emitter.label_global(label);
-        emitter.instruction(&format!("mov x1, #{}", mode));                     // select the sort mode
-        emitter.instruction("b __rt_hash_sort_links");                          // enter the shared relinking engine
+        super::emit_user_sort_entry(emitter, label, mode, description);
     }
     for (label, mode, description) in super::key_entry_points() {
         emitter.blank();
@@ -106,10 +102,10 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 
 /// Emits the bottom-up merge sort over a hash table's order links.
 ///
-/// Native comparators relink each entry as it is selected, with no allocation. A user
-/// comparator can throw or read the table mid-pass, so it records each pass's order in the
-/// buffer its entry passes in the third argument, and publishes the links only once the pass
-/// is complete. The entry owns and frees that buffer.
+/// A key sort relinks each entry as it is selected, with no allocation. A user comparator, or
+/// the `__toString()` a value comparison runs, can throw or read the table mid-pass, so those
+/// sorts record each pass's order in the buffer their entry passes in the third argument, and
+/// publish the links only once the pass is complete. The entry owns and frees that buffer.
 ///
 /// Input `x0` is the table and `x1` is the mode. The 128-byte frame stores the table,
 /// entries base, mode, run width, merge cursors and sizes, output head/tail, and merge
@@ -140,9 +136,10 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #1");                                          // seed the first pass with one-entry runs
     emitter.instruction("str x9, [sp, #24]");                                   // save the current run width
     emitter.instruction("str xzr, [sp, #96]");                                  // native comparators relink in place, with no order buffer
-    emitter.instruction("tst x1, #4");                                          // bit 2 selects a user comparator
-    emitter.instruction("b.eq __rt_hsort_pass");                                // only user code can throw or read the table mid-pass
-    emitter.instruction("str x2, [sp, #96]");                                   // the user entry owns the order buffer and frees it, even on a throw
+    emitter.instruction("tbnz x1, #5, __rt_hsort_staged");                      // bit 5 selects a value sort that can run __toString()
+    emitter.instruction("tbz x1, #2, __rt_hsort_pass");                         // bit 2 selects a user comparator; only user code can throw mid-pass
+    emitter.label("__rt_hsort_staged");
+    emitter.instruction("str x2, [sp, #96]");                                   // the entry owns the order buffer and frees it, even on a throw
 
     emitter.label("__rt_hsort_pass");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the hash-table pointer

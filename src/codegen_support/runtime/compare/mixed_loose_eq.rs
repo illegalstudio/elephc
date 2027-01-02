@@ -25,6 +25,8 @@
 //!   with id 5 equals `5`, `5.0` and `"5abc"`, as in PHP.
 //! - An enum case against an int or float is false with no conversion warning: PHP
 //!   enums are not comparable, unlike ordinary objects, which convert to `1`.
+//! - An object against a string compares through `__rt_object_string_compare`: PHP runs its
+//!   `__toString()`, and an object without one never equals a string.
 //! - Internal object adapters run before the ordinary PHP comparison table, including
 //!   bool/null conversion; unordered adapter results never mean equality.
 
@@ -150,10 +152,16 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_mle_left_not_object");                       // fall through to the string/number rules
     emitter.instruction("cmp x10, #6");                                         // is the right operand also an object?
     emitter.instruction("b.eq __rt_mle_objects");                               // two objects compare class-then-property
+    emitter.instruction("cmp x10, #1");                                         // is the right operand a string?
+    emitter.instruction("b.eq __rt_mle_object_string");                         // compare the object's own text with the right string
     emitter.instruction("b __rt_mle_object_vs_number_right");                   // an object only equals the number 1
     emitter.label("__rt_mle_left_not_object");
     emitter.instruction("cmp x10, #6");                                         // is the right operand an object?
-    emitter.instruction("b.eq __rt_mle_object_vs_number_left");                 // an object only equals the number 1
+    emitter.instruction("b.ne __rt_mle_no_object");                             // only scalars and callables remain
+    emitter.instruction("cmp x9, #1");                                          // is the left operand a string?
+    emitter.instruction("b.eq __rt_mle_string_object");                         // compare the left string with the object's own text
+    emitter.instruction("b __rt_mle_object_vs_number_left");                    // a number compares against the converted object
+    emitter.label("__rt_mle_no_object");
 
     emitter.instruction("cmp x9, #10");                                         // is the left operand a Closure descriptor?
     emitter.instruction("b.ne __rt_mle_left_not_callable");                     // only the right operand can still be callable
@@ -247,7 +255,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_right");                      // compare the number against 1
     emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
@@ -258,11 +266,25 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_left");                       // compare the number against 1
     emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("b __rt_mle_done");                                     // return the converted object comparison result
+
+    // -- an object beside a string compares through its __toString(), when it has one --
+    emitter.label("__rt_mle_object_string");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // pass the object
+    emitter.instruction("ldp x1, x2, [sp, #56]");                               // pass the string pointer and length
+    emitter.instruction("b __rt_mle_object_string_compare");                    // share the conversion call
+    emitter.label("__rt_mle_string_object");
+    emitter.instruction("ldr x0, [sp, #56]");                                   // pass the object
+    emitter.instruction("ldp x1, x2, [sp, #32]");                               // pass the string pointer and length
+    emitter.label("__rt_mle_object_string_compare");
+    emitter.instruction("bl __rt_object_string_compare");                       // x0 = 0 only when the object's text equals the string
+    emitter.instruction("cmp x0, #0");                                          // an object without a conversion is never equal
+    emitter.instruction("cset x0, eq");                                         // materialize the equality
+    emitter.instruction("b __rt_mle_done");                                     // return the converted comparison result
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");
@@ -494,10 +516,16 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_mle_left_not_object");                        // fall through to the string/number rules
     emitter.instruction("cmp r11, 6");                                          // is the right operand also an object?
     emitter.instruction("je __rt_mle_objects");                                 // two objects compare class-then-property
+    emitter.instruction("cmp r11, 1");                                          // is the right operand a string?
+    emitter.instruction("je __rt_mle_object_string");                           // compare the object's own text with the right string
     emitter.instruction("jmp __rt_mle_object_vs_number_right");                 // an object only equals the number 1
     emitter.label("__rt_mle_left_not_object");
     emitter.instruction("cmp r11, 6");                                          // is the right operand an object?
-    emitter.instruction("je __rt_mle_object_vs_number_left");                   // an object only equals the number 1
+    emitter.instruction("jne __rt_mle_no_object");                              // only scalars and callables remain
+    emitter.instruction("cmp r10, 1");                                          // is the left operand a string?
+    emitter.instruction("je __rt_mle_string_object");                           // compare the left string with the object's own text
+    emitter.instruction("jmp __rt_mle_object_vs_number_left");                  // a number compares against the converted object
+    emitter.label("__rt_mle_no_object");
 
     emitter.instruction("cmp r10, 10");                                         // is the left operand a Closure descriptor?
     emitter.instruction("jne __rt_mle_left_not_callable");                      // only the right operand can still be callable
@@ -592,7 +620,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
     emitter.instruction("je __rt_mle_object_one_right");                        // compare the number against 1
     emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a resource
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
@@ -603,11 +631,28 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
     emitter.instruction("je __rt_mle_object_one_left");                         // compare the number against 1
     emitter.instruction("cmp r10, 2");                                          // is the left operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a resource
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("jmp __rt_mle_done");                                   // return the converted object comparison result
+
+    // -- an object beside a string compares through its __toString(), when it has one --
+    emitter.label("__rt_mle_object_string");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass the object
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // pass the string pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 72]");                       // pass the string length
+    emitter.instruction("jmp __rt_mle_object_string_compare");                  // share the conversion call
+    emitter.label("__rt_mle_string_object");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // pass the object
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // pass the string pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // pass the string length
+    emitter.label("__rt_mle_object_string_compare");
+    emitter.instruction("call __rt_object_string_compare");                     // rax = 0 only when the object's text equals the string
+    emitter.instruction("test rax, rax");                                       // an object without a conversion is never equal
+    emitter.instruction("sete al");                                             // materialize the equality
+    emitter.instruction("movzx rax, al");                                       // widen the equality into the result register
+    emitter.instruction("jmp __rt_mle_done");                                   // return the converted comparison result
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");

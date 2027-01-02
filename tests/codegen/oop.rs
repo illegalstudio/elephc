@@ -11,6 +11,8 @@ use crate::support::*;
 
 #[path = "oop/instanceof.rs"]
 mod instanceof;
+#[path = "oop/string_comparison.rs"]
+mod string_comparison;
 #[path = "oop/traits.rs"]
 mod traits;
 #[path = "oop/inheritance.rs"]

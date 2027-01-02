@@ -314,6 +314,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     compare::emit_mixed_array_loose_eq(emitter);
     compare::emit_obj_loose_eq(emitter);
     compare::emit_php_compare(emitter);
+    compare::emit_object_string_compare(emitter, features.eval_bridge);
     arrays::emit_min_max_mixed(emitter);
     arrays::emit_min_max_str(emitter);
     arrays::emit_min_max_hash(emitter);
