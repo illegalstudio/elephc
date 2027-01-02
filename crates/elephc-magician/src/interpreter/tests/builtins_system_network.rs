@@ -34,11 +34,13 @@ return function_exists("posix_getpid");"#,
 #[test]
 fn execute_program_dispatches_posix_pathconf() {
     let program = parse_fragment(
-        br#"$stream = fopen('/dev/null', 'r');
-$limit = posix_pathconf('/dev/null', POSIX_PC_NAME_MAX);
+        br#"$path = tempnam(sys_get_temp_dir(), 'pathconf');
+$stream = fopen($path, 'r');
+$limit = posix_pathconf($path, POSIX_PC_NAME_MAX);
 echo is_int($limit) && $limit > 0 ? 'path' : 'bad';
 echo posix_fpathconf($stream, POSIX_PC_NAME_MAX) === $limit ? '|stream' : '|bad';
 fclose($stream);
+unlink($path);
 echo posix_fpathconf(2147483647, POSIX_PC_NAME_MAX) === false ? '|fd' : '|bad';
 return posix_get_last_error();"#,
     )
