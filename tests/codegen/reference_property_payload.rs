@@ -508,6 +508,38 @@ $h = new H; typed_null($h); var_dump($h->ni);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Each class's union type determines whether binding a reference in the closure raises
+/// or initializes the property to null.
+#[test]
+fn test_bound_closure_alias_checks_uninitialized_union_per_class() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class A { public int|string $value; }
+class B { public int $id = 1; public int|float $value; }
+class C { public int|string|null $value; }
+$bind = function () {
+    $r = &$this->value;
+    var_dump($r);
+    $r = 42;
+};
+foreach ([new A, new B, new C] as $o) {
+    try {
+        $bind->call($o);
+        var_dump($o->value);
+    } catch (Error $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+"#);
+    let expected = concat!(
+        "Error: Cannot access uninitialized non-nullable property A::$value by reference\n",
+        "Error: Cannot access uninitialized non-nullable property B::$value by reference\n",
+        "NULL\nint(42)\n",
+    );
+    assert_eq!(out.stdout, expected, "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A property that shadows a parent's private one is typed from the slot the scope names.
 ///
 /// The parent's slot comes first in the layout, so a first match by name typed the child's
