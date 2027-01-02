@@ -27,6 +27,7 @@ pub(crate) mod fd_tables;
 pub(crate) mod hash_crypto;
 pub(crate) mod iconv_bridge;
 pub(crate) mod interface_wrappers;
+pub(crate) mod mail_config;
 pub(crate) mod mbstring_query;
 pub(crate) mod phar_stream;
 pub(crate) mod random;

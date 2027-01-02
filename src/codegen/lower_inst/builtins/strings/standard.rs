@@ -360,7 +360,6 @@ pub(crate) fn lower_strcoll(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// error. The two length errors quote `sysconf(_SC_ARG_MAX)`, which the helper cached in
 /// `_rt_cmd_max_len` before failing, so their messages are concatenated at run time.
 pub(crate) fn lower_escapeshell(ctx: &mut FunctionContext<'_>, inst: &Instruction, command: bool) -> Result<()> {
-    use crate::codegen_support::runtime::EscapeStatus;
     let (name, parameter, subject) =
         if command { ("escapeshellcmd", "command", "command") } else { ("escapeshellarg", "arg", "argument") };
     if inst.operands.len() != 1 {
@@ -373,6 +372,14 @@ pub(crate) fn lower_escapeshell(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
     load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
     abi::emit_call_label(ctx.emitter, &format!("__rt_{name}"));
+    emit_escapeshell_errors(ctx, name, parameter, subject);
+    store_if_result(ctx, inst)
+}
+
+/// Throws the `ValueError` of the `EscapeStatus` in `x0` / `rcx`; status 0 falls through with the
+/// string result registers unchanged. `mail()` shares the length errors, which quote the command.
+pub(crate) fn emit_escapeshell_errors(ctx: &mut FunctionContext<'_>, name: &str, parameter: &str, subject: &str) {
+    use crate::codegen_support::runtime::EscapeStatus;
     let done = ctx.next_label("escapeshell_done");
     let nul = ctx.next_label("escapeshell_nul");
     let result_too_long = ctx.next_label("escapeshell_result_too_long");
@@ -404,7 +411,6 @@ pub(crate) fn lower_escapeshell(ctx: &mut FunctionContext<'_>, inst: &Instructio
         &format!("{name}(): Argument #1 (${parameter}) must not contain any null bytes"),
     );
     ctx.emitter.label(&done);
-    store_if_result(ctx, inst)
 }
 
 /// Throws `ValueError("<prefix><cmd_max_len> bytes")`, php-src's wording for the escapers'

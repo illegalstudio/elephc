@@ -134,7 +134,11 @@ pub(crate) fn route(mut program: Program, inventory: &mut PreludeInventory) -> P
                         ],
                     ),
                 ),
-                s_expr(e_call("ksort", vec![e_var("_combined")])),
+                // php's `ini_key_compare()` ignores case, as `shared_ini_prelude::all_result` does.
+                s_expr(e_call("ksort", vec![
+                    e_var("_combined"),
+                    e_binop(e_const("SORT_STRING"), BinOp::BitOr, e_const("SORT_FLAG_CASE")),
+                ])),
                 s_return(e_var("_combined")),
             ];
         } else {

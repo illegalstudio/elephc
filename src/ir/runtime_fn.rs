@@ -1103,6 +1103,9 @@ pub enum RuntimeFnId {
     Syslog,
     /// `closelog()`: closes the system logger and frees the kept prefix.
     Closelog,
+    /// `mail()`: checks and cleans the message's parts, logs the call and pipes the message to the
+    /// `sendmail_path` command.
+    Mail,
     Gmdate,
     Gmmktime,
     Header,
@@ -1762,8 +1765,8 @@ impl RuntimeFnId {
             }
             // `cli_get_process_title()` boxes its `?string`.
             RuntimeFnId::CliGetProcessTitle => sig.return_type = PhpType::Mixed,
-            // `openlog()` and `syslog()` bind every parameter the same way.
-            RuntimeFnId::Openlog | RuntimeFnId::Syslog => {
+            // `openlog()`, `syslog()` and `mail()` bind every parameter the same way.
+            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Mail => {
                 for index in 0..sig.params.len() {
                     set_callable_param_type(sig, index, PhpType::Mixed);
                     if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
@@ -1795,6 +1798,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::CliSetProcessTitle
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
+                | RuntimeFnId::Mail
                 | RuntimeFnId::ParseIniString
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::HighlightString
@@ -1832,6 +1836,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
                 | RuntimeFnId::GetBrowser
+                | RuntimeFnId::Mail
         )
     }
 
@@ -2579,8 +2584,9 @@ impl RuntimeFnId {
                 )
             }
             // `dir()` binds its `string` by PHP's rules, which may run `__toString()`, and opens
-            // through a user stream wrapper's `dir_opendir()`: both are user code.
-            RuntimeFnId::Dir => crate::ir::Effects::from_bits_retain(
+            // through a user stream wrapper's `dir_opendir()`: both are user code. `mail()` binds
+            // its strings the same way, then logs and runs the sendmail command.
+            RuntimeFnId::Dir | RuntimeFnId::Mail => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -3476,6 +3482,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
                 | RuntimeFnId::Closelog
+                | RuntimeFnId::Mail
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3574,6 +3581,7 @@ impl RuntimeFnId {
             | RuntimeFnId::CliSetProcessTitle
             | RuntimeFnId::Openlog
             | RuntimeFnId::Syslog
+            | RuntimeFnId::Mail
             | RuntimeFnId::ParseIniString
             | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
@@ -3887,6 +3895,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
                 | RuntimeFnId::Closelog
+                // `mail()` answers whether the command took the message.
+                | RuntimeFnId::Mail
                 // `assert()` and the zend.assertions guard answer a bare boolean.
                 | RuntimeFnId::Assert
                 | RuntimeFnId::ElephcAssertionsEnabled
@@ -5261,6 +5271,7 @@ impl RuntimeFnId {
             RuntimeFnId::Openlog => "openlog",
             RuntimeFnId::Syslog => "syslog",
             RuntimeFnId::Closelog => "closelog",
+            RuntimeFnId::Mail => "mail",
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",

@@ -240,6 +240,9 @@ pub(crate) fn emit_ini_override_warnings(config: &cli::CliConfig) {
     for line in crate::codegen_support::assertion_startup_diagnostics(&config.ini_overrides) {
         eprintln!("{line}");
     }
+    if let Some(line) = crate::codegen_support::mail_config::mail_startup_diagnostic(&config.ini_overrides, config.php_version) {
+        eprintln!("{line}");
+    }
     for warning in opcache::directives::ini_override_warnings(
         config.php_version.version_id(),
         &config.ini_overrides,

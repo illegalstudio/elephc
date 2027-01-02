@@ -147,6 +147,7 @@ pub mod json_last_error_msg;
 pub mod json_support;
 pub mod json_validate;
 pub mod localtime;
+pub mod mail;
 pub mod memory_get_allocations;
 pub mod memory_get_frees;
 pub mod memory_get_peak_usage;

@@ -72,7 +72,7 @@ function exercise_ini(): void {
     $previous = "";
     $ordered = true;
     foreach (array_keys($all) as $key) {
-        if (strcmp($previous, (string)$key) > 0) { $ordered = false; }
+        if (strcasecmp($previous, (string)$key) > 0) { $ordered = false; }
         $previous = (string)$key;
     }
     echo $ordered, ":", $all["mbstring.language"], ":", $all["max_input_vars"], ":", $all["opcache.enable"], "\n";

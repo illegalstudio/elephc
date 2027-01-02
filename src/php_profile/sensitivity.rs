@@ -181,6 +181,15 @@ const WATCHED: &[Watched] = &[
         web_only: false,
         detail: "the errors of a closed Directory object are worded differently before 8.5",
     },
+    // Proven by `test_core_mail_command_status_by_version`: the independence corpus cannot
+    // choose the command, and must not hand a message to the host's sendmail.
+    Watched {
+        symbol: "mail",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Any,
+        web_only: false,
+        detail: "exit status 75 of the mail command is a delivery only from 8.5",
+    },
     Watched {
         symbol: "opcache_get_configuration",
         symbol_kind: SymbolKind::Function,

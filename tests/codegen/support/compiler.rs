@@ -1578,10 +1578,15 @@ pub(crate) fn compile_and_run_capture_with_ini(
     source: &str,
     ini: &[(String, String)],
 ) -> ProgramOutput {
+    with_ini_overrides(ini, || compile_and_run_capture(source))
+}
+
+/// Runs `compile` with compiler-level INI overrides, resetting them afterwards.
+pub(crate) fn with_ini_overrides<T>(ini: &[(String, String)], compile: impl FnOnce() -> T) -> T {
     TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
     elephc::codegen::set_ini_overrides(ini.to_vec());
     let _guard = IniOverrideGuard;
-    compile_and_run_capture(source)
+    compile()
 }
 
 /// Compiles a fixture with compiler-level INI overrides, writes `files` into its directory and

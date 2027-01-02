@@ -1043,8 +1043,9 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_nullable_string_argument(
     emit_typed_string_argument(ctx, inst, value, param, owner_slot, "?string")
 }
 
-/// Binds a `string`-like builtin argument, naming the parameter type `ty` in its refusals.
-fn emit_typed_string_argument(
+/// Binds a `string`-like builtin argument, naming the parameter type `ty` in its refusals:
+/// `string`, `?string`, or `mail()`'s `array|string` once the caller took the arrays out.
+pub(in crate::codegen::lower_inst) fn emit_typed_string_argument(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     value: crate::ir::ValueId,
@@ -1065,7 +1066,7 @@ fn emit_typed_string_argument(
     let given = match raw.codegen_repr() {
         PhpType::Str => return ctx.load_string_value_to_regs(value, ptr_reg, len_reg),
         PhpType::Mixed | PhpType::Union(_) => {
-            return emit_boxed_builtin_string_argument(ctx, inst, value, param, &prefix, owner_slot);
+            return emit_boxed_builtin_string_argument(ctx, inst, value, param, ty, &prefix, owner_slot);
         }
         PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False if !param.strict => {
             return super::builtins::strings::load_value_as_string_to_regs(
@@ -1073,7 +1074,7 @@ fn emit_typed_string_argument(
             );
         }
         PhpType::Void | PhpType::Never if !param.strict => {
-            param.emit_null_binding(ctx, "string");
+            param.emit_null_binding(ctx, ty);
             emit_empty_string(ctx);
             return Ok(());
         }
@@ -1093,7 +1094,7 @@ fn emit_typed_string_argument(
             if param.strict {
                 super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
             } else {
-                param.emit_null_binding(ctx, "string");
+                param.emit_null_binding(ctx, ty);
                 emit_empty_string(ctx);
             }
             ctx.emitter.label(&done);
@@ -1166,6 +1167,7 @@ fn emit_boxed_builtin_string_argument(
     inst: &Instruction,
     value: crate::ir::ValueId,
     param: &BuiltinScalarParam<'_>,
+    ty: &str,
     prefix: &str,
     owner_slot: usize,
 ) -> Result<()> {
@@ -1192,7 +1194,7 @@ fn emit_boxed_builtin_string_argument(
     if !param.strict {
         // -- coercive: null binds as "" after the deprecation --
         ctx.emitter.label(&null_arg);
-        param.emit_null_binding(ctx, "string");
+        param.emit_null_binding(ctx, ty);
         emit_empty_string(ctx);
         abi::emit_jump(ctx.emitter, &done);
         // -- coercive: a Stringable object binds through __toString(), into an owned string --
@@ -1627,6 +1629,20 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     value: crate::ir::ValueId,
     null_label: &str,
 ) -> Result<()> {
+    // -- message: dispatch on the rejected value's tag to PHP's type name --
+    ctx.load_value_to_result(value)?;
+    emit_branch_if_null_cell(ctx, null_label);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_unboxed_type_name(ctx, null_label);
+    Ok(())
+}
+
+/// Leaves PHP's name for the type of an unboxed value in the string result registers. The value
+/// is where `__rt_mixed_unbox` leaves it: the tag in the integer result register and the
+/// payload's low word in `x1` / `rdi`.
+///
+/// `null_label` is bound here, for a caller that branches to it on a null cell pointer.
+pub(in crate::codegen::lower_inst) fn emit_unboxed_type_name(ctx: &mut FunctionContext<'_>, null_label: &str) {
     let joined = ctx.next_label("scalar_param_guard_named");
     let object = ctx.next_label("scalar_param_guard_object");
     let boolean = ctx.next_label("scalar_param_guard_bool");
@@ -1636,10 +1652,6 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     ];
     let word_labels: Vec<String> =
         words.iter().map(|_| ctx.next_label("scalar_param_guard_word")).collect();
-    // -- message: dispatch on the rejected value's tag to PHP's type name --
-    ctx.load_value_to_result(value)?;
-    emit_branch_if_null_cell(ctx, null_label);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 6, &object);
     super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 3, &boolean);
     for ((tag, _), label) in words.iter().zip(&word_labels) {
@@ -1694,7 +1706,6 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
         abi::emit_jump(ctx.emitter, &joined);
     }
     ctx.emitter.label(&joined);
-    Ok(())
 }
 
 /// Loads a static type word into the string result registers.
