@@ -889,7 +889,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     timings.record_since("readline-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
-    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    // The autoload closure is probed for `pack` too: a Composer class file that alone calls
+    // it loads only after this decision (see `crate::autoload::prelude_probe`).
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast, &autoloaded_preludes.functions);
     let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
     timings.record_since("pack-prelude", phase_started);
     crate::progress::phase("locale-prelude");

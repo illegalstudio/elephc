@@ -6,14 +6,25 @@
 //!
 //! Key details:
 //! - A user declaration of `pack` always wins; the prelude is never injected then.
+//! - The injection decision is taken before the Composer autoload pass loads vendor class
+//!   files, so a `pack()` call that lives only in an autoloaded file is invisible to the
+//!   entry-program scan: `crate::autoload::prelude_probe` scans that closure for
+//!   [`PROBED_FUNCTIONS`] beforehand and its facts are folded into [`program_uses_pack`],
+//!   exactly as the OPcache and version preludes do for their own names.
 //! - The function is built from typed AST nodes, never parsed from PHP source, so every
 //!   operand follows the ordinary checker, EIR lowering, and runtime without a backend path.
 //! - Hex, string-padding, integer, float, pad/back-up, and repeat formats are implemented.
 //!   Floats expose the interpreter's native IEEE-754 representation through `ptr()` so the
 //!   emitted bytes match PHP on every supported target.
 
+pub use crate::autoload::prelude_probe::AutoloadedFunctions;
 use crate::parser::ast::{BinOp, CastType, Expr, Program, Stmt, TypeExpr};
 use crate::synthetic_class::*;
+
+/// Every function this prelude injects per name, which `crate::autoload::prelude_probe` also
+/// looks for in the autoload closure: a Composer class that alone calls `pack()` is loaded
+/// only after the injection decision, which the entry program alone cannot see.
+pub(crate) const PROBED_FUNCTIONS: &[&str] = &["pack"];
 
 /// The checked-in implementation is deliberately limited to byte-exact formats.
 fn concat(left: Expr, right: Expr) -> Expr {
@@ -563,10 +574,17 @@ pub fn pack_declarations() -> Program {
 /// Reports whether the program calls `pack()` without declaring a global implementation.
 ///
 /// A namespaced `function pack()` is a different symbol, so it must not suppress the global
-/// prelude a `\pack()` call (or an unqualified fallback) needs.
-pub fn program_uses_pack(program: &[Stmt]) -> bool {
-    !crate::opcache_prelude::detect::program_declares_global(program, "pack")
-        && crate::opcache_prelude::detect::program_references(program, "pack")
+/// prelude a `\pack()` call (or an unqualified fallback) needs. `autoloaded` describes the
+/// autoload closure (`crate::autoload::prelude_probe`): a Composer class file that alone
+/// calls `pack()` is loaded only after this decision, so its reference counts exactly like
+/// one in the entry program, and a global `pack` one of its files declares wins like one
+/// declared in the entry program. Callers without an autoload closure pass
+/// `&AutoloadedFunctions::default()`.
+pub fn program_uses_pack(program: &[Stmt], autoloaded: &AutoloadedFunctions) -> bool {
+    (autoloaded.references("pack")
+        || crate::opcache_prelude::detect::program_references(program, "pack"))
+        && !autoloaded.declares("pack")
+        && !crate::opcache_prelude::detect::program_declares_global(program, "pack")
 }
 
 /// Prepends the `pack()` implementation when the program references it.

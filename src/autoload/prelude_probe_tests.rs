@@ -333,8 +333,8 @@ fn probe_detects_weak_references_in_autoloaded_classes() {
     }
 }
 
-/// Every per-function OPcache/INI and version prelude name an autoloaded class alone calls is
-/// reported, and only that one, so pay-for-use per function survives.
+/// Every per-function OPcache/INI, version, and pack prelude name an autoloaded class alone
+/// calls is reported, and only that one, so pay-for-use per function survives.
 #[test]
 fn probe_detects_per_function_ini_and_opcache_calls_in_autoloaded_classes() {
     let project = ProbeProject::new();
@@ -451,4 +451,91 @@ fn probe_detects_zip_in_autoloaded_classes() {
         let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
         assert!(groups.contains("zip"), "autoloaded body was missed: {body}");
     }
+}
+
+/// A `pack()` call that lives only in a Composer-loaded class file must still select the
+/// pack prelude: the injection decision is taken before the autoload pass loads the file,
+/// so the probe has to see the call on the entry program's behalf. These are the shapes
+/// flow-php/flow's CanonicalEncoding.php uses — `use function pack;` plus unqualified calls
+/// in a namespaced class — alongside the fully-qualified and global-fallback spellings.
+#[test]
+fn probe_detects_pack_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    for source in [
+        "<?php namespace App; class Probe { public function run(): string { return \\pack('c', 65); } }",
+        "<?php namespace App; use function pack; class Probe { public function run(): string { return pack('c', 65); } }",
+        "<?php namespace App; class Probe { public function run(): string { return pack('c', 65); } }",
+    ] {
+        let functions = functions_for(&project, "", &[("src/Probe.php", source)]);
+        assert!(
+            functions.references("pack"),
+            "autoloaded pack() call was missed: {source}"
+        );
+        assert!(!functions.declares("pack"), "a call to pack() is not a declaration");
+    }
+}
+
+/// A global `pack` declared by an `autoload.files` stub wins over the prelude, exactly like
+/// a declaration in the entry program: the probe reports it so no duplicate symbol is
+/// injected next to the vendor's own polyfill.
+#[test]
+fn probe_reports_pack_the_autoload_closure_declares() {
+    let project = ProbeProject::new();
+    let functions = functions_for(
+        &project,
+        r#","files":["src/stubs.php"]"#,
+        &[
+            (
+                "src/stubs.php",
+                "<?php function pack($format, ...$values) { return 'stub'; }",
+            ),
+            (
+                "src/Probe.php",
+                "<?php namespace App; class Probe { public function run(): string { return \\pack('c', 65); } }",
+            ),
+        ],
+    );
+    assert!(
+        functions.declares("pack"),
+        "the closure's global pack declaration was missed"
+    );
+    assert!(functions.references("pack"));
+}
+
+/// The pack injection decision combines the entry program with the autoload closure facts:
+/// a reference in either injects, a global declaration in either suppresses, and a program
+/// that never mentions `pack` still pays nothing.
+#[test]
+fn pack_prelude_injection_combines_entry_and_autoload_closure_facts() {
+    let entry_calling = parse("<?php echo pack('c', 65);");
+    let closure_referencing = AutoloadedFunctions::for_test(&["pack"], &[], false);
+    assert!(crate::pack_prelude::program_uses_pack(
+        &entry_calling,
+        &closure_referencing
+    ));
+    // The closure alone references pack (the flow-php/flow case): inject.
+    let entry_silent = parse("<?php echo 1;");
+    assert!(crate::pack_prelude::program_uses_pack(
+        &entry_silent,
+        &closure_referencing
+    ));
+    // A global pack declared in the closure wins over the prelude, even when the entry
+    // program also calls pack(): no duplicate symbol.
+    let closure_declaring = AutoloadedFunctions::for_test(&["pack"], &["pack"], false);
+    assert!(!crate::pack_prelude::program_uses_pack(
+        &entry_calling,
+        &closure_declaring
+    ));
+    // A global pack declared in the entry program still wins.
+    let entry_declaring =
+        parse("<?php function pack($f, ...$v) { return 'mine'; } echo pack('c', 65);");
+    assert!(!crate::pack_prelude::program_uses_pack(
+        &entry_declaring,
+        &AutoloadedFunctions::default()
+    ));
+    // Nothing references pack anywhere: no injection.
+    assert!(!crate::pack_prelude::program_uses_pack(
+        &entry_silent,
+        &AutoloadedFunctions::default()
+    ));
 }
