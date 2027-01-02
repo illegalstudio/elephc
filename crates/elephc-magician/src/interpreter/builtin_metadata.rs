@@ -202,9 +202,6 @@ fn eval_signature_override_reason_name(reason: EvalSignatureOverrideReason) -> &
         EvalSignatureOverrideReason::AdditionalOptionalParameters => {
             "additional-optional-parameters"
         }
-        EvalSignatureOverrideReason::AdditionalByReferenceOutput => {
-            "additional-by-reference-output"
-        }
     }
 }
 

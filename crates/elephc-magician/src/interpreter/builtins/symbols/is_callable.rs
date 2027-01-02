@@ -7,6 +7,8 @@
 //! Key details:
 //! - Direct and dynamic-ref paths preserve `$callable_name` writeback.
 //! - Syntax-only callable checks avoid resolving non-object string targets.
+//! - A closure is named after its function, as PHP 8.5 does: `{closure:file:line}`, `strlen`
+//!   or the declaring class of a method, `A::m`.
 
 eval_builtin! {
     contract: "is_callable",
@@ -203,6 +205,10 @@ fn eval_callable_display_name(
         return String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal);
     }
     if values.type_tag(value)? == EVAL_TAG_OBJECT {
+        let identity = values.object_identity(value)?;
+        if let Some(target) = context.closure_object_target(identity) {
+            return eval_closure_target_display_name(target, context, values);
+        }
         let class_name = eval_callable_object_class_name(value, context, values)?;
         return Ok(format!("{class_name}::__invoke"));
     }
@@ -225,10 +231,41 @@ fn eval_callable_array_display_name(
     if values.array_len(value)? != 2 {
         return Ok(None);
     }
-    let zero = values.int(0)?;
-    let one = values.int(1)?;
-    let receiver = values.array_get(value, zero)?;
-    let method = values.array_get(value, one)?;
+    let receiver = eval_callable_array_element(value, 0, values)?;
+    let method = match eval_callable_array_element(value, 1, values) {
+        Ok(method) => method,
+        Err(status) => {
+            values.release(receiver)?;
+            return Err(status);
+        }
+    };
+    let name = eval_callable_pair_display_name(receiver, method, context, values);
+    let released = [receiver, method].map(|cell| values.release(cell));
+    let name = name?;
+    released.into_iter().collect::<Result<(), _>>()?;
+    Ok(name)
+}
+
+/// Returns an owned read of the element of an array under one integer key.
+fn eval_callable_array_element(
+    array: RuntimeCellHandle,
+    key: i64,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let key = values.int(key)?;
+    let element = values.array_get(array, key);
+    values.release(key)?;
+    element
+}
+
+/// Joins a borrowed receiver and method into `Class::method`, or returns `None` when they do
+/// not have the types of a callable array's elements.
+fn eval_callable_pair_display_name(
+    receiver: RuntimeCellHandle,
+    method: RuntimeCellHandle,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<String>, EvalStatus> {
     if values.type_tag(method)? != EVAL_TAG_STRING {
         return Ok(None);
     }
@@ -241,6 +278,59 @@ fn eval_callable_array_display_name(
         _ => return Ok(None),
     };
     Ok(Some(format!("{receiver_name}::{method}")))
+}
+
+/// Returns the name PHP gives the function behind a `Closure` object.
+fn eval_closure_target_display_name(
+    target: &EvalClosureObjectTarget,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    match target {
+        EvalClosureObjectTarget::ForeignContext { target, owner } => {
+            let Some(owner_context) = (unsafe { owner.context_ptr().as_ref() }) else {
+                return Err(EvalStatus::RuntimeFatal);
+            };
+            eval_closure_target_display_name(target, owner_context, values)
+        }
+        EvalClosureObjectTarget::NativeDescriptor { display_name, .. } => Ok(display_name.clone()),
+        EvalClosureObjectTarget::Named(name)
+        | EvalClosureObjectTarget::BoundNamed { name, .. } => Ok(context.closure(name).map_or_else(
+            || name.trim_start_matches('\\').to_string(),
+            |closure| eval_closure_display_name(closure.function(), context),
+        )),
+        EvalClosureObjectTarget::InvokableObject { object } => {
+            let class_name = eval_callable_object_class_name(*object, context, values)?;
+            eval_method_display_name(&class_name, "__invoke", context, values)
+        }
+        EvalClosureObjectTarget::ObjectMethod { object, method, .. } => {
+            let class_name = eval_callable_object_class_name(*object, context, values)?;
+            eval_method_display_name(&class_name, method, context, values)
+        }
+        EvalClosureObjectTarget::StaticMethod { class_name, method, .. } => {
+            eval_method_display_name(class_name, method, context, values)
+        }
+    }
+}
+
+/// Returns `Class::method` with the class that declares the method. A method no class declares
+/// is answered by `__call()` or `__callStatic()` and keeps the class it was named on.
+fn eval_method_display_name(
+    class_name: &str,
+    method_name: &str,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    if let Some((declaring_class, method)) = context.class_method(class_name, method_name) {
+        return Ok(format!("{declaring_class}::{}", method.name()));
+    }
+    let declaring_class =
+        eval_aot_method_dispatch_metadata_in_hierarchy(class_name, method_name, context, values)?
+            .map_or_else(
+                || class_name.trim_start_matches('\\').to_string(),
+                |(declaring_class, ..)| declaring_class,
+            );
+    Ok(format!("{declaring_class}::{method_name}"))
 }
 
 /// Returns the PHP-visible class name used when formatting callable object probes.

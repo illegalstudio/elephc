@@ -1167,7 +1167,10 @@ pub enum RuntimeFnId {
     GetResourceType,
     Gettype,
     IntvalBase,
+    /// `is_callable($value)`, or the answer under `$syntax_only` when that flag is passed.
     IsCallable,
+    /// The text `is_callable()` assigns to `$callable_name`, from the boxed value.
+    IsCallableName,
     IsFinite,
     IsInfinite,
     IsNan,
@@ -1233,6 +1236,9 @@ impl RuntimeFnId {
             | RuntimeFnId::GetoptTakeThrow
             | RuntimeFnId::GetoptTakeLongOptions => Some((1, Some(1))),
             RuntimeFnId::GetoptSettle => Some((3, Some(3))),
+            // `$callable_name` is assigned by the lowering, from `IsCallableName`.
+            RuntimeFnId::IsCallable => Some((1, Some(2))),
+            RuntimeFnId::IsCallableName => Some((1, Some(1))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
@@ -1643,6 +1649,8 @@ impl RuntimeFnId {
             // `similar_text()` stores `$percent` into the caller's variable, which a wrapper's
             // parameter is not: a dynamic call counts the matching bytes of its two strings.
             RuntimeFnId::SimilarText => truncate_callable_params(sig, 2),
+            // `is_callable()` stores `$callable_name` the same way.
+            RuntimeFnId::IsCallable => truncate_callable_params(sig, 2),
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
             // The contract's `?array` converts to a bare array; the helper boxes null or an array.
             RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
@@ -2203,6 +2211,12 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
+            // The name is built from the value and class metadata, never by running PHP code.
+            RuntimeFnId::IsCallableName => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
             // The guard reads the boxed `$long_options` and throws a new `TypeError`.
             RuntimeFnId::GetoptLongOptionsGuard => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
@@ -4406,6 +4420,8 @@ impl RuntimeFnId {
                 // Type names live in static data, never in the inspected value. A possible
                 // alias would suppress cleanup of boxed array/property read temporaries.
                 | RuntimeFnId::Gettype
+                // A callable name is always copied, even when the value is the name itself.
+                | RuntimeFnId::IsCallableName
                 // Class names come from metadata, including Closure and incomplete-class
                 // literals, not the inspected object's storage or its boxed read cell.
                 | RuntimeFnId::GetClass
@@ -5327,6 +5343,7 @@ impl RuntimeFnId {
             RuntimeFnId::Gettype => "gettype",
             RuntimeFnId::IntvalBase => "intval_base",
             RuntimeFnId::IsCallable => "is_callable",
+            RuntimeFnId::IsCallableName => "__elephc_is_callable_name",
             RuntimeFnId::IsFinite => "is_finite",
             RuntimeFnId::IsInfinite => "is_infinite",
             RuntimeFnId::IsNan => "is_nan",

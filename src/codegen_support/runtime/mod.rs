@@ -17,7 +17,7 @@ pub(crate) use arrays::{
     SET_VALUES_IGNORED,
 };
 mod buffers;
-mod callables;
+pub(crate) mod callables;
 pub(crate) use callables::{
     invoker_exit_arg_regs, INVOKER_EXIT_ESCAPE, INVOKER_EXIT_MAX_OWNERS, INVOKER_EXIT_NORMAL,
 };

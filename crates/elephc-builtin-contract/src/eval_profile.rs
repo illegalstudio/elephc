@@ -21,8 +21,6 @@ pub enum EvalSignatureOverrideReason {
     RuntimeDefaultRepresentation,
     /// Eval supports additional optional PHP parameters.
     AdditionalOptionalParameters,
-    /// Eval supports an additional optional by-reference output parameter.
-    AdditionalByReferenceOutput,
 }
 
 /// Selected eval signature plus an explicit transitional-compatibility reason.
@@ -59,16 +57,6 @@ fn eval_signature_override(id: BuiltinId) -> Option<EvalSignatureProfile> {
             override_reason: Some(
                 EvalSignatureOverrideReason::NonTrailingRequiredParameter,
             ),
-        });
-    }
-    if id == BuiltinId::from_canonical_name("is_callable") {
-        return Some(EvalSignatureProfile {
-            signature: BuiltinSignature {
-                params: IS_CALLABLE_PARAMS,
-                variadic: None,
-                required_param_count: None,
-            },
-            override_reason: Some(EvalSignatureOverrideReason::AdditionalByReferenceOutput),
         });
     }
     if id == BuiltinId::from_canonical_name("localtime") {
@@ -116,27 +104,6 @@ const IMPLODE_PARAMS: &[ParamSpec] = &[
         ty: TypeSpec::Mixed,
         default: None,
         by_ref: false,
-    },
-];
-
-const IS_CALLABLE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "value",
-        ty: TypeSpec::Mixed,
-        default: None,
-        by_ref: false,
-    },
-    ParamSpec {
-        name: "syntax_only",
-        ty: TypeSpec::Bool,
-        default: Some(DefaultSpec::Bool(false)),
-        by_ref: false,
-    },
-    ParamSpec {
-        name: "callable_name",
-        ty: TypeSpec::Mixed,
-        default: Some(DefaultSpec::Null),
-        by_ref: true,
     },
 ];
 
@@ -218,19 +185,15 @@ mod tests {
         assert_eq!(signature.variadic, contract.variadic);
     }
 
-    /// Verifies deliberate eval-only parameters remain explicit shared contract data.
+    /// Verifies `is_callable()` binds its by-reference `$callable_name` from the contract.
     #[test]
-    fn eval_profile_retains_runtime_signature_extensions() {
+    fn is_callable_uses_the_contract_signature() {
         let contract = lookup("is_callable").expect("is_callable contract must exist");
         let profile = eval_signature_profile(contract);
-        let signature = profile.signature;
-        assert_eq!(signature.params.len(), 3);
-        assert!(signature.params[2].by_ref);
-        assert_eq!(signature.required_param_count(), 1);
-        assert_eq!(
-            profile.override_reason,
-            Some(EvalSignatureOverrideReason::AdditionalByReferenceOutput)
-        );
+        assert_eq!(profile.signature.params.len(), 3);
+        assert!(profile.signature.params[2].by_ref);
+        assert_eq!(profile.signature.required_param_count(), 1);
+        assert_eq!(profile.override_reason, None);
     }
 
     /// Verifies every compatibility profile carries a non-empty machine-readable reason.
@@ -244,9 +207,9 @@ mod tests {
                     .map(|reason| (contract.name, reason))
             })
             .collect::<Vec<_>>();
-        assert_eq!(overridden.len(), 5);
+        assert_eq!(overridden.len(), 4);
         assert_eq!(overridden[0].0, "implode");
-        assert_eq!(overridden[4].0, "preg_match");
+        assert_eq!(overridden[3].0, "preg_match");
     }
 
     /// Verifies the `preg_match` profile names every canonical parameter, so named

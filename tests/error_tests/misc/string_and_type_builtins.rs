@@ -360,8 +360,29 @@ expect_builtin_arity_error!(
 expect_builtin_arity_error!(
     test_error_is_callable_wrong_args,
     "<?php is_callable();",
-    "is_callable() takes exactly 1 argument"
+    "is_callable() takes 1 to 3 arguments"
 );
+
+// Tests is_callable() arity error when called with a fourth argument.
+expect_builtin_arity_error!(
+    test_error_is_callable_too_many_args,
+    "<?php $n = ''; is_callable('strlen', false, $n, 1);",
+    "is_callable() takes 1 to 3 arguments"
+);
+
+/// Verifies `$callable_name` refuses a literal as PHP does, and an array element, which the
+/// lowering cannot write back into.
+#[test]
+fn test_error_is_callable_name_needs_a_variable() {
+    expect_error(
+        "<?php is_callable('strlen', false, 'x');",
+        "is_callable(): Argument #3 ($callable_name) could not be passed by reference",
+    );
+    expect_error(
+        "<?php $a = ['n' => '']; is_callable('strlen', callable_name: $a['n']);",
+        "is_callable() parameter $callable_name must be passed a variable",
+    );
+}
 
 // Tests quotemeta() arity error when called with no arguments.
 expect_builtin_arity_error!(
