@@ -202,6 +202,7 @@ pub(in crate::interpreter) fn eval_check_builtin_arity(
 /// A refused call still evaluates every argument in source order, then releases it, before the
 /// error is thrown. A plain variable in a by-reference slot is skipped: PHP binds it without
 /// reading it, so reading it here would emit an `Undefined variable` warning PHP does not.
+/// A `$GLOBALS` element in such a slot evaluates its key only, for the same reason.
 /// Calls with named or spread arguments are left to `eval_check_builtin_arity` once bound.
 pub(in crate::interpreter) fn eval_check_builtin_source_arity(
     name: &str,
@@ -223,11 +224,14 @@ pub(in crate::interpreter) fn eval_check_builtin_source_arity(
     let evaluated = args
         .iter()
         .enumerate()
-        .filter(|(position, arg)| {
-            let by_ref = spec.is_some_and(|spec| spec.param_is_by_ref(*position));
-            !(by_ref && matches!(arg.value(), EvalExpr::LoadVar(_)))
+        .filter_map(|(position, arg)| {
+            let by_ref = spec.is_some_and(|spec| spec.param_is_by_ref(position));
+            match arg.value() {
+                EvalExpr::LoadVar(_) if by_ref => None,
+                EvalExpr::GlobalsEntry { key, .. } if by_ref => Some(key.as_ref()),
+                value => Some(value),
+            }
         })
-        .map(|(_, arg)| arg.value())
         .collect::<Vec<_>>();
     with_eval_void_operands(&evaluated, context, scope, values, |_, context, _, values| {
         eval_throw_argument_count_error(&message, context, values)

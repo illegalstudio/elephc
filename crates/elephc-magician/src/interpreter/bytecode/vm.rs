@@ -357,7 +357,7 @@ fn load_local(
     if let Some(value) = visible_scope_cell(context, scope, name) {
         copy_scope_value(value, context, values)
     } else {
-        values.warning(&format!("Warning: Undefined variable ${name}\n"))?;
+        values.warning(&crate::interpreter::undefined_variable_warning(name))?;
         values.null()
     }
 }

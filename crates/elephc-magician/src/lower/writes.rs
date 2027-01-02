@@ -31,6 +31,18 @@ pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) 
                     return Some(EvalStmt::ArraySetVar { name: name.clone(), index: *index.clone(), value });
                 }
             }
+            if let EvalExpr::LoadVar(name) = target {
+                // Only a `$GLOBALS` element arrives here as a bare variable.
+                let value = match op {
+                    Some(op) => EvalExpr::Binary {
+                        op,
+                        left: Box::new(EvalExpr::LoadVar(name.clone())),
+                        right: Box::new(value),
+                    },
+                    None => value,
+                };
+                return Some(EvalStmt::StoreVar { name, value });
+            }
             property_assignment_stmt(target, op, value).ok()
         }
         RuntimeWrite::Append(value) => {
@@ -41,7 +53,10 @@ pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) 
             }
         }
         RuntimeWrite::BindReference(source) => property_reference_bind_stmt(target, source).ok(),
-        RuntimeWrite::IncDec { increment, .. } => property_inc_dec_stmt(target, increment).ok(),
+        RuntimeWrite::IncDec { increment, .. } => match target {
+            EvalExpr::LoadVar(name) => Some(EvalStmt::IncDecVar { name, increment }),
+            target => property_inc_dec_stmt(target, increment).ok(),
+        },
     }
 }
 

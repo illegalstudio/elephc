@@ -171,6 +171,10 @@ fn eval_call_arg_value_with_selection(
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
     let by_reference = selection.is_some();
     match expr {
+        EvalExpr::GlobalsEntry { key, alias: None } => {
+            let variable = eval_globals_entry_variable(key, context, caller_scope, values)?;
+            eval_call_arg_value_with_selection(&variable, selection, context, caller_scope, values)
+        }
         EvalExpr::LoadVar(name) => {
             let value = visible_scope_cell(context, caller_scope, name)
                 .map_or_else(|| values.null(), Ok)?;

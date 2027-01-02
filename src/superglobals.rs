@@ -153,6 +153,15 @@ pub fn seed_cli_populated_superglobals(
     });
     let auto_filter_seed = filter_input_used && has_filter_seed && !explicit_filter_seed;
     let mut spelled = usage.variables;
+    // PHP creates these four before the script runs, so a fragment that reaches one only as
+    // `$GLOBALS['_GET']` finds it. The others appear once the script names the variable itself.
+    let fragment_names = crate::global_decls::collect_eval_fragment_global_names(&program);
+    spelled.extend(
+        ["_GET", "_POST", "_COOKIE", "_FILES"]
+            .into_iter()
+            .filter(|name| fragment_names.contains(*name))
+            .map(str::to_string),
+    );
     if auto_filter_seed {
         // The filter prelude reads SAPI-owned CLI input from these two superglobals.
         spelled.insert("_SERVER".to_string());

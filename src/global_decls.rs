@@ -34,6 +34,10 @@
 //!   body is listed as a deliberate no-op rather than swept into a catch-all, so a new variant
 //!   that CAN hold a body has to be classified here instead of silently becoming an unnoticed
 //!   blind spot — which is how the enum-method arm went unexamined for a whole campaign.
+//! - A literal `eval('...')` counts like a body written in place: the fragment runs against the same
+//!   globals, so the names it declares `global` or addresses through `$GLOBALS` need shared storage
+//!   too, and a computed `$GLOBALS` key in it can address any top-level variable. Without shared
+//!   storage, main keeps such a name in a frame slot the fragment's write never reaches.
 //! - `StmtKind::PackedClassDecl` is not one of those blind spots at all: a packed class declares
 //!   typed FIELDS only, with no method bodies and no expressions, so there is nothing in it to walk.
 
@@ -43,12 +47,16 @@ use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
 
 /// One shared walk's results: declared global names, names created through `$GLOBALS`, and the
-/// first dynamic `$GLOBALS` key that lowering cannot route.
+/// first dynamic `$GLOBALS` key that lowering cannot route. `eval_computed_key` records that a
+/// literal `eval` fragment uses such a key, which the runtime can route.
 #[derive(Default)]
 struct GlobalScan {
     names: HashSet<String>,
     writes: HashSet<String>,
     dynamic_key: Option<Span>,
+    eval_computed_key: bool,
+    /// Names that literal `eval` fragments declare `global` or address through `$GLOBALS`.
+    eval_names: HashSet<String>,
 }
 
 /// Collects the PHP variable names that any function-like body in `statements` declares `global`.
@@ -60,6 +68,32 @@ pub(crate) fn collect_global_var_names(statements: &[Stmt]) -> HashSet<String> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.names
+}
+
+/// Collects the top-level names that need program storage in the whole `program`.
+///
+/// That is `collect_global_var_names`, plus every top-level variable when a literal `eval`
+/// fragment uses a computed `$GLOBALS` key: the key can name any of them at run time. Only for a
+/// whole program: applied to a function body it would turn the function's locals into globals.
+pub(crate) fn collect_program_global_names(program: &[Stmt]) -> HashSet<String> {
+    let mut scan = GlobalScan::default();
+    collect_in_body(program, &mut scan);
+    if scan.eval_computed_key {
+        scan.names.extend(crate::eval_aot::variable_names(program));
+    }
+    scan.names
+}
+
+/// Collects the globals that literal `eval` fragments of `program` name.
+///
+/// They need program storage even when compiled code never touches them: each function call has
+/// its own eval scope, so a value kept only there is gone before the next fragment runs.
+pub(crate) fn collect_eval_fragment_global_names(program: &[Stmt]) -> std::collections::BTreeSet<String> {
+    let mut scan = GlobalScan::default();
+    collect_in_body(program, &mut scan);
+    scan.eval_names.into_iter()
+        .filter(|name| name != "GLOBALS")
+        .collect()
 }
 
 /// Collects the literal names assigned through `$GLOBALS['name']` anywhere in `statements`.
@@ -320,6 +354,36 @@ fn globals_root_name(expr: &Expr) -> Option<&str> {
     globals_root_name(array)
 }
 
+/// Scans the fragment of a literal `eval('...')` call as if it were written in place.
+///
+/// A computed `$GLOBALS` key is not an error here: the runtime evaluates it, and
+/// `collect_program_global_names` makes every top-level variable shared so the write reaches the one it
+/// names. A fragment that does not parse declares nothing: the runtime raises its `ParseError`
+/// when the call runs.
+fn collect_in_literal_eval(args: &[Expr], scan: &mut GlobalScan) {
+    let [Expr { kind: ExprKind::StringLiteral(source), .. }] = args else {
+        return;
+    };
+    // Parsing every fragment of a program is wasted work when it cannot name a global.
+    if !source.to_ascii_lowercase().contains("global") {
+        return;
+    }
+    let Some(fragment) = crate::eval_aot::parse_literal_fragment(source, false)
+        .or_else(|| crate::eval_aot::parse_literal_fragment(source, true))
+    else {
+        return;
+    };
+    let mut found = GlobalScan::default();
+    collect_in_body(&fragment, &mut found);
+    // The interpreter resolves names by their PHP bytes, whichever way the source escapes them.
+    let spell = |name: String| crate::string_bytes::variable_name(&crate::string_bytes::literal_bytes(&name));
+    found.names = found.names.into_iter().map(spell).collect();
+    found.writes = found.writes.into_iter().map(spell).collect();
+    scan.eval_names.extend(found.names.iter().cloned());
+    scan.names.extend(found.names);
+    scan.writes.extend(found.writes);
+    scan.eval_computed_key |= found.eval_computed_key || found.dynamic_key.is_some();
+}
 
 /// Scans one expression for the function-like bodies it holds.
 ///
@@ -438,8 +502,15 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 collect_in_expr(default, scan);
             }
         }
-        ExprKind::FunctionCall { args, .. }
-        | ExprKind::ClosureCall { args, .. }
+        ExprKind::FunctionCall { name, args } => {
+            for arg in args {
+                collect_in_expr(arg, scan);
+            }
+            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("eval") {
+                collect_in_literal_eval(args, scan);
+            }
+        }
+        ExprKind::ClosureCall { args, .. }
         | ExprKind::NewObject { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewScopedObject { args, .. }

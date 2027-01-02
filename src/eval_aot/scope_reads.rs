@@ -64,6 +64,19 @@ pub(super) fn collect_scope_accesses(program: &[Stmt]) -> EvalScopeAccess {
     access
 }
 
+/// Returns every ordinary variable `program` reads or writes outside its declarations.
+pub(crate) fn variable_names(program: &[Stmt]) -> BTreeSet<String> {
+    let access = collect_scope_accesses(program);
+    let mut names = access.reads;
+    names.extend(access.writes);
+    names.retain(|name| {
+        name != "GLOBALS"
+            && !crate::superglobals::is_superglobal(name)
+            && !crate::names::is_generated_local_name(name)
+    });
+    names
+}
+
 /// Collects variable reads that must come from the caller before local writes exist.
 pub(super) fn collect_scope_reads_before_writes(program: &[Stmt]) -> BTreeSet<String> {
     let mut reads = BTreeSet::new();

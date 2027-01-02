@@ -18,6 +18,8 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if !values.supports_persistent_references() { return Ok(None); }
+    // Taking a reference creates a missing global, so it needs storage that outlives the call.
+    require_lasting_globals_write(local, context, scope, values)?;
     let target = scope.reference_target(local).cloned().unwrap_or_else(|| EvalReferenceTarget::Variable {
         scope: scope as *mut ElephcEvalScope, name: local.to_string(),
     });

@@ -73,6 +73,10 @@ pub(in crate::interpreter) fn eval_empty_arg(
     if let Some(empty) = nullsafe::evaluate(arg, context, scope, values)? {
         return Ok(empty);
     }
+    if let EvalExpr::GlobalsEntry { key, alias: None } = arg {
+        let variable = eval_globals_entry_variable(key, context, scope, values)?;
+        return eval_empty_arg(&variable, context, scope, values);
+    }
     if let EvalExpr::LoadVar(name) = arg {
         let Some(value) = visible_scope_cell(context, scope, name) else {
             return Ok(true);

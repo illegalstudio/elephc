@@ -20,7 +20,7 @@ use crate::eval_ir::{
     EvalInstanceOfTarget, EvalMagicConst, EvalMatchArm, EvalUnaryOp,
 };
 
-use super::{Scope, classes, closures, is_unset_construct, local_name, members, ordinary_class_name};
+use super::{Scope, classes, closures, globals, is_unset_construct, local_name, members, ordinary_class_name};
 
 /// Lowers scalar expressions while leaving their values and arithmetic to the interpreter.
 pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
@@ -208,14 +208,27 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                 })
                 .collect::<Option<_>>()?,
         ),
+        ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if globals::is_globals(name)) =>
+        {
+            globals::lower_read(scope, *index)?
+        }
         ExprKind::ArrayAccess { array, index } => EvalExpr::ArrayGet {
             array: Box::new(lower_expression(scope, *array)?),
             index: Box::new(lower_expression(scope, *index)?),
         },
         ExprKind::Assignment { target, value, result_target: None, prelude, conditional_value_temp: None }
             if prelude.is_empty() => {
-                let ExprKind::Variable(name) = target.kind else { return None };
-                EvalExpr::Assign { name: local_name(name)?, value: Box::new(lower_expression(scope, *value)?) }
+                let name = match target.kind {
+                    ExprKind::Variable(name) => local_name(name)?,
+                    ExprKind::ArrayAccess { array, index }
+                        if matches!(&array.kind, ExprKind::Variable(name) if globals::is_globals(name)) =>
+                    {
+                        globals::assigned_variable(&index)?
+                    }
+                    _ => return None,
+                };
+                EvalExpr::Assign { name, value: Box::new(lower_expression(scope, *value)?) }
             }
         ExprKind::NullCoalesce { value, default } => EvalExpr::NullCoalesce {
             value: Box::new(lower_expression(scope, *value)?),

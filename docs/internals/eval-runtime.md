@@ -331,6 +331,44 @@ metadata-dependent fragment upgrades the same activation immediately. The
 legacy `__elephc_eval_execute` entry retains eager class imports for existing
 bridge consumers.
 
+### `$GLOBALS` elements and shared global storage
+
+Magician lowers `$GLOBALS['name']` to a variable that always resolves through the
+activation's global scope. A key computed at run time takes the same route once
+its value is known. `elephc_builtin_contract`'s `string_literal::variable_name`
+spells the name from the key's bytes for both, and for the compiler's scan of
+literal fragments, so differently escaped keys select one global.
+
+A function activation's global scope lasts only as long as that activation, so a
+value survives only when the scope entry is written back to program storage.
+Storage comes from two sources: globals that compiled code accesses, and globals
+that literal fragments name. `global_decls::collect_eval_fragment_global_names`
+finds the second set, and `Module::eval_fragment_global_names` carries it to
+codegen, which types those globals as `Mixed` when flushing them. A computed key
+in a literal fragment adds every top-level variable name.
+
+Program storage reads as null both for a null global and for one that was never
+defined. For globals with a written marker, the native flush tests the marker and
+adds the scope-set input flag `SCOPE_FLAG_UNDEFINED_IF_NULL` (`1 << 7`) when it is
+clear. `__elephc_eval_scope_set` then records a null cell as an unset entry and
+releases the cell, so the fragment sees an undefined variable. The flag has no
+effect on a non-null cell and is never stored in the entry. Superglobals have no
+written marker, except one that only literal fragments name: nothing else stores it,
+so the reload after `eval()` maintains its marker.
+
+Generated function activations call `__elephc_eval_scope_set_unreachable_globals`
+with the newline-separated names of program variables that have no shared
+storage. This also marks the scope as a function's global scope. Magician throws
+an `Error` instead of using a copy in three cases:
+
+- `require_reachable_globals` refuses any access to a listed name.
+- `require_reachable_globals` also refuses `$GLOBALS` when compiled code calls an
+  eval-declared function outside `eval()` execution, where no current global
+  scope is guaranteed to be alive.
+- `require_lasting_globals_write` refuses a write or reference binding in a
+  function's global scope when native code never supplied that name, because the
+  new entry would be freed with the scope.
+
 ### Selective dynamic scope synchronization
 
 Before crossing into Magician, generated code asks the parser or parse cache for

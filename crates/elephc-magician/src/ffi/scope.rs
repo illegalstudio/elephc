@@ -11,9 +11,12 @@
 //! - Global aliases store source-target names rather than copying values.
 
 use super::util::{
-    abi_name_to_string, release_owned_scope_cells, release_scope_cell, scope_entry_abi_flags,
+    abi_name_to_string, release_owned_scope_cells, release_scope_cell, scope_cell_is_null, scope_entry_abi_flags,
 };
-use crate::abi::{ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_SNAPSHOT, SCOPE_FLAG_OWNED};
+use crate::abi::{
+    ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_SNAPSHOT, SCOPE_FLAG_OWNED,
+    SCOPE_FLAG_UNDEFINED_IF_NULL,
+};
 use crate::errors::EvalStatus;
 use crate::scope::ScopeCellOwnership;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
@@ -37,6 +40,27 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
             Some(ty)
         };
         scope.set_native_storage_type(name, ty);
+        EvalStatus::Ok.code()
+    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
+}
+
+/// Names the program variables that a function frame's global scope has no storage for.
+///
+/// # Safety
+/// `scope` must be live, and `names_ptr` must be a UTF-8 range that is valid for the whole program,
+/// holding newline-separated variable names.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_scope_set_unreachable_globals(
+    scope: *mut ElephcEvalScope, names_ptr: *const u8, names_len: u64,
+) -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        let Some(scope) = scope.as_mut() else { return EvalStatus::RuntimeFatal.code(); };
+        let Ok(len) = usize::try_from(names_len) else { return EvalStatus::RuntimeFatal.code(); };
+        if names_ptr.is_null() { return EvalStatus::RuntimeFatal.code(); }
+        let Ok(names) = std::str::from_utf8(std::slice::from_raw_parts(names_ptr, len)) else {
+            return EvalStatus::RuntimeFatal.code();
+        };
+        scope.set_unreachable_globals(names);
         EvalStatus::Ok.code()
     }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }
@@ -92,9 +116,17 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
         ScopeCellOwnership::Borrowed
     };
     let replaced = scope.set_from_aot(name.clone(), RuntimeCellHandle::from_raw(cell), ownership);
+    let undefined = flags & SCOPE_FLAG_UNDEFINED_IF_NULL != 0
+        && scope_cell_is_null(RuntimeCellHandle::from_raw(cell));
+    // The unset entry hands the null cell back, to be released like any value it displaces.
+    let null_cell = if undefined { scope.unset(name.clone()) } else { None };
     if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
         scope.mark_name_clean(&name);
         scope.clear_native_name_detachment(&name);
+    }
+    if let Some(null_cell) = null_cell {
+        // Releasing null runs no destructor, so it cannot throw.
+        let _ = release_scope_cell(null_cell);
     }
     if let Some(replaced) = replaced {
         if let Some(thrown) = release_scope_cell(replaced) {
