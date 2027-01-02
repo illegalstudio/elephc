@@ -561,6 +561,9 @@ function gen() { yield from not_gen(); }
     );
 }
 
+#[path = "error_tests/enum_trait_constants.rs"]
+mod enum_trait_constants;
+
 #[path = "error_tests/fileinfo.rs"]
 mod fileinfo;
 

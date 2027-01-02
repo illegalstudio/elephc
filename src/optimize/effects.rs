@@ -627,12 +627,13 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         {
             Effect::PURE.with_side_effects().with_may_throw().with_writes_globals()
         }
-        ExprKind::ClassConstant { .. } | ExprKind::ScopedConstantAccess { .. } => Effect::PURE,
+        ExprKind::ClassConstant { .. } => Effect::PURE,
+        // A constant read can fail visibility checks or evaluate a deferred lexical Error.
+        ExprKind::ScopedConstantAccess { .. } => Effect::PURE.with_may_throw(),
         // `$value::class` throws a TypeError for a non-object: `Cannot use "::class" on null`
         // for a nullable or `mixed` receiver, and an implicit string or array callable held in
         // a `callable` slot.
-        ExprKind::ObjectClassName { object } => expr_effect(object).with_may_throw(),
-        ExprKind::NewScopedObject { args, .. } => combine_effects(args.iter().map(expr_effect))
+        ExprKind::ObjectClassName { object } => expr_effect(object).with_may_throw(),        ExprKind::NewScopedObject { args, .. } => combine_effects(args.iter().map(expr_effect))
             .with_side_effects()
             .with_may_throw(),
         ExprKind::Yield { key, value } => {
