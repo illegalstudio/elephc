@@ -708,6 +708,86 @@ fn lower_array_access_from_values_with_receiver_pins(
         crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         return lower_null(ctx, expr);
     }
+    // A statically scalar receiver has no offsets: PHP warns
+    // ("Trying to access array offset on <type>") and answers null. Handing the scalar to the
+    // container runtime dereferenced its payload as a pointer and crashed the program (#2025).
+    // Match the semantic PHP type, not its storage repr: `codegen_repr()` maps a resource to
+    // `Int` and `false` to `Bool`, and the warning must name the type PHP names. Nullable
+    // scalar receivers (`?int`) reach here through their non-null payload once null is
+    // excluded, so they are covered by the same guard.
+    let receiver_php = ctx.builder.value_php_type(array_value.value);
+    // A nullable scalar receiver (`?int`) still holds a scalar payload on its non-null branch,
+    // so it takes the same guard with a runtime null split (the null branch warns "on null").
+    let scalar_receiver = match &receiver_php {
+        PhpType::Union(items) => items
+            .iter()
+            .find(|ty| matches!(
+                ty,
+                PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Resource(_)
+            ))
+            .map(|ty| (ty.clone(), true)),
+        ty @ (PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Resource(_)) => {
+            Some((ty.clone(), false))
+        }
+        _ => None,
+    };
+    if let Some((scalar_ty, nullable)) = scalar_receiver {
+        // An owned callable key is pinned across the warning (a user handler may throw) and
+        // retired afterwards, exactly like the container read path pins it across its runtime
+        // call. `release_coerced_source_if_owned` never releases a callable, so without this
+        // the closure and its captures leaked per read (#2025 review).
+        let callable_owner = if ctx.builder.value_php_type(index_value.value).codegen_repr()
+            == PhpType::Callable
+        {
+            let (rooted, owner) = root_owned_call_operand(ctx, index_value, index.span);
+            index_value = rooted;
+            owner
+        } else {
+            None
+        };
+        if warn_on_missing {
+            if nullable {
+                let is_null = ctx.emit_value(
+                    Op::IsNull,
+                    vec![array_value.value],
+                    None,
+                    PhpType::Bool,
+                    Op::IsNull.default_effects(),
+                    Some(expr.span),
+                );
+                let null_block = ctx.builder.create_named_block("array.offset.null", Vec::new());
+                let value_block = ctx.builder.create_named_block("array.offset.value", Vec::new());
+                let done = ctx.builder.create_named_block("array.offset.split_done", Vec::new());
+                ctx.builder.terminate(Terminator::CondBr {
+                    cond: is_null.value,
+                    then_target: null_block,
+                    then_args: Vec::new(),
+                    else_target: value_block,
+                    else_args: Vec::new(),
+                });
+                ctx.builder.position_at_end(null_block);
+                emit_scalar_offset_warning_text(ctx, "null", expr.span);
+                branch_to(ctx, done);
+                ctx.builder.position_at_end(value_block);
+                emit_scalar_offset_warning(ctx, array_value, &scalar_ty, expr.span);
+                branch_to(ctx, done);
+                ctx.builder.position_at_end(done);
+            } else {
+                emit_scalar_offset_warning(ctx, array_value, &scalar_ty, expr.span);
+            }
+        }
+        let result = lower_expr(ctx, &Expr::new(ExprKind::Null, expr.span));
+        super::unpin_in_flight_owners(ctx, receiver_pins, expr.span);
+        if let Some(owner) = callable_owner {
+            retire_owned_call_operand(ctx, owner, index.span);
+        } else {
+            release_coerced_source_if_owned(ctx, index_value, Some(index.span));
+        }
+        if let Some(owner) = receiver_owner {
+            return super::string_offset_owners::finish_read(ctx, result, owner, expr.span);
+        }
+        return stabilize_borrowed_result_and_release_receiver(ctx, array_value, result, expr.span);
+    }
     let op = match array_value.ir_type {
         IrType::Heap(IrHeapKind::Array) => {
             // Nullable scalar keys carry an inline tag. Preserve null as the empty-string
@@ -869,6 +949,78 @@ fn lower_array_access_from_values_with_receiver_pins(
         return super::string_offset_owners::finish_read(ctx, result, owner, expr.span);
     }
     stabilize_borrowed_result_and_release_receiver(ctx, array_value, result, expr.span)
+}
+
+/// Emits PHP's warning for a scalar array-offset receiver, naming its runtime type.
+///
+/// A bool receiver names the current value (`on true` / `on false`), so it needs a runtime
+/// split; the other scalar types have one fixed message.
+fn emit_scalar_offset_warning(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: LoweredValue,
+    php_type: &PhpType,
+    span: Span,
+) {
+    let fixed = match php_type {
+        PhpType::Int => Some("int"),
+        PhpType::Float => Some("float"),
+        PhpType::Resource(_) => Some("resource"),
+        PhpType::False => Some("false"),
+        _ => None,
+    };
+    if let Some(type_name) = fixed {
+        emit_scalar_offset_warning_text(ctx, type_name, span);
+        return;
+    }
+    let truth = ctx.emit_value(
+        Op::IsTruthy,
+        vec![receiver.value],
+        None,
+        PhpType::Bool,
+        Op::IsTruthy.default_effects(),
+        Some(span),
+    );
+    let true_block = ctx.builder.create_named_block("array.offset.true", Vec::new());
+    let false_block = ctx.builder.create_named_block("array.offset.false", Vec::new());
+    let done = ctx.builder.create_named_block("array.offset.done", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: truth.value,
+        then_target: true_block,
+        then_args: Vec::new(),
+        else_target: false_block,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(true_block);
+    emit_scalar_offset_warning_text(ctx, "true", span);
+    branch_to(ctx, done);
+    ctx.builder.position_at_end(false_block);
+    emit_scalar_offset_warning_text(ctx, "false", span);
+    branch_to(ctx, done);
+    ctx.builder.position_at_end(done);
+}
+
+/// Emits the fixed, error-reporting-aware PHP warning for one scalar receiver type name.
+fn emit_scalar_offset_warning_text(
+    ctx: &mut LoweringContext<'_, '_>, type_name: &str, span: Span,
+) {
+    let message = lower_expr(
+        ctx,
+        &Expr::new(
+            ExprKind::StringLiteral(format!(
+                "Warning: Trying to access array offset on {}\n",
+                type_name
+            )),
+            span,
+        ),
+    );
+    ctx.emit_void(
+        Op::RuntimeCall,
+        vec![message.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
+        crate::ir_lower::effects_lookup::runtime_effects(),
+        Some(span),
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, message, Some(span));
 }
 
 /// Keeps null offset reads on the ordinary warning path and dispatches non-null native syntax.
