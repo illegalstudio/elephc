@@ -368,6 +368,15 @@ decides instead: the value is the declared type at the write, or
 `check_array_assign` reports `cannot store … into $map declared as …`. Appends
 keep their widening rule.
 
+Binding an entry by reference (`$map[$key] = &$x`) is the exception: lowering boxes
+every value of the hash, so both the loop contract and `check_array_assign` give it a
+boxed value type (`PhpType::reference_bound_value`). When the values and the source
+are the same scalar, that type is a union with the scalar as its only member: boxed
+storage that still proves the values, so a declared map keeps its contract and the
+hash still satisfies a declared `array<K, V>` return or a typed variadic. Any other
+pair is `mixed`. A packed array becomes such a hash too, unless the source is an
+unboxed by-reference parameter (`int &$x`).
+
 ### Element value views
 
 A value can be one type to the checker and a boxed `Mixed` cell to EIR. The

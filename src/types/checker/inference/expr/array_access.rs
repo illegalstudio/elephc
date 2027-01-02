@@ -98,8 +98,9 @@ impl Checker {
                 }
             }
             PhpType::AssocArray { value, .. } => {
-                // Assoc arrays accept string or int keys
-                Ok(*value.clone())
+                // Assoc arrays accept string or int keys. A read unboxes a value a reference
+                // entry boxed.
+                Ok(value.boxed_scalar_payload().clone())
             }
             PhpType::Object(class_name) => {
                 if self.object_type_supports_dimensions(class_name) {

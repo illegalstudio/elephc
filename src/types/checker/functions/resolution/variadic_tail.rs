@@ -253,7 +253,7 @@ fn function_spread_source_keeps_runtime_keys(
         ExprKind::Variable(name) => match env.get(name) {
             Some(PhpType::AssocArray { key, value }) => {
                 **key != PhpType::Int
-                    || matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                    || matches!(value.boxed_scalar_payload().codegen_repr(), PhpType::Mixed | PhpType::Union(_))
                     || reference_entry_locals.contains(name)
                     || external_ref_bindings.contains(name)
             }
