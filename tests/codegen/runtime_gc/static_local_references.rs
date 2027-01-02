@@ -298,31 +298,17 @@ run(): Return value must be of type Service, null returned
     );
 }
 
-/// A binding between a static's boxed cell and storage of another shape is a compile error,
-/// not a program that loses the write: a typed property, a typed by-reference parameter in
-/// either direction, and a `global` name.
+/// Rebinding a static's name to a typed property, a typed by-reference parameter, or a `global`
+/// name detaches the name from the static's boxed cell and aliases the other storage (#3328);
+/// those bindings are covered positively in
+/// `tests/codegen/control_flow/static_ref_aliases.rs`. The remaining compile-time refusal is
+/// passing the static to a by-reference parameter with a raw scalar type (#3100).
 #[test]
-fn test_unsupported_static_bindings_are_refused() {
-    for (source, expected) in [
-        (
-            r#"<?php class O { public string $p = "p"; }
-function g() { static $n = 0; $o = new O; $n = &$o->p; $n .= "!"; return $o->p; } echo g();"#,
-            "$n cannot be bound by reference to this `string` storage",
-        ),
-        (
-            r#"<?php function g(string &$x) { static $n = 0; $n = &$x; $n .= "!"; } $s = "s"; g($s); echo $s;"#,
-            "$n cannot be bound by reference to this `string` storage",
-        ),
-        (
-            r#"<?php function g() { static $n = 0; global $w; $w = &$n; $w = 5; return $n; } $w = 1; echo g(), g();"#,
-            "The global variable $w cannot be bound by reference to the static variable $n",
-        ),
-        (
-            r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; inc($n); return $n; } echo g(), g();"#,
-            "Function 'inc' parameter $x cannot bind typed by-reference storage",
-        ),
-    ] {
-        let error = compile_cli_file_with_flags_expect_failure(source, &[]);
-        assert!(error.contains(expected), "expected `{expected}` in: {error}");
-    }
+fn test_raw_scalar_by_ref_param_still_refused_for_static() {
+    let source = r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; inc($n); return $n; } echo g(), g();"#;
+    let error = compile_cli_file_with_flags_expect_failure(source, &[]);
+    assert!(
+        error.contains("Function 'inc' parameter $x cannot bind typed by-reference storage"),
+        "{error}"
+    );
 }

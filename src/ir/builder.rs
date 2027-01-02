@@ -186,6 +186,19 @@ impl<'f> Builder<'f> {
         local.php_type = storage_type;
     }
 
+    /// Re-lays an existing local slot out with an exact storage type, bypassing the widening
+    /// rules (which keep `mixed` top).
+    ///
+    /// Used when a referenced static's name is rebound by reference to typed storage: the name
+    /// detaches from the static's boxed `mixed` cell and aliases the typed cell, so the
+    /// frame slot must adopt the aliased payload's shape for reads and stores to agree
+    /// (#3328).
+    pub fn retype_local_storage(&mut self, slot: LocalSlotId, php_type: PhpType) {
+        let local = &mut self.func.locals[slot.as_raw() as usize];
+        local.ir_type = local_storage_ir_type(&php_type);
+        local.php_type = php_type;
+    }
+
     /// Returns the storage type a slot WOULD have after widening with `php_type`, unchanged.
     ///
     /// The store lowering decides whether a slot needs a release from the widened type but
