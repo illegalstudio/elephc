@@ -92,6 +92,30 @@ return function_exists("array_pad") && function_exists("array_chunk");"#,
     assert_eq!(values.output, "5:1200:9912:2:78:3:25:b:8:2:");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// Regression for #3243: eval `array_pad()` keeps string keys, renumbers integer keys only
+/// when padding is actually added, and returns sparse integer keys unchanged otherwise.
+#[test]
+fn execute_program_array_pad_preserves_source_keys() {
+    let program = parse_fragment(
+        br#"$a = ["name" => "x", 7 => "y"];
+echo json_encode(array_pad($a, 3, "p")), "\n";
+echo json_encode(array_pad($a, -3, "p")), "\n";
+echo json_encode(array_pad($a, 2, "p")), "\n";
+$b = [5 => "a", 2 => "b"];
+echo json_encode(array_pad($b, 4, "z")), "\n";
+echo json_encode(array_pad($b, 1, "z")), "\n";
+echo json_encode(array_pad([], 2, "q")), "\n";"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    assert_eq!(
+        values.output,
+        "{\"name\":\"x\",\"0\":\"y\",\"1\":\"p\"}\n{\"0\":\"p\",\"name\":\"x\",\"1\":\"y\"}\n{\"name\":\"x\",\"7\":\"y\"}\n[\"a\",\"b\",\"z\",\"z\"]\n{\"5\":\"a\",\"2\":\"b\"}\n[\"q\",\"q\"]\n"
+    );
+}
 /// Verifies eval `array_slice()` observes PHP offset and length bounds.
 #[test]
 fn execute_program_dispatches_array_slice_builtin() {
