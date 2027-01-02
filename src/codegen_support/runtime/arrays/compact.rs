@@ -483,6 +483,7 @@ fn emit_compact_value_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");
     emitter.instruction("xor edx, edx");
     emitter.instruction("call __rt_extract_deref");                             // rax=tag, rdi=lo, rdx=hi
+    emitter.instruction("mov rsi, rdx");                                        // __rt_mixed_from_value takes the high word in rsi
     emitter.instruction("call __rt_mixed_from_value");                          // box a fresh value copy (retains the payload)
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the fresh cell
     emitter.instruction("mov rdi, r13");                                        // pass the result hash

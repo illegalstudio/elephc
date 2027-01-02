@@ -175,7 +175,7 @@ fn emit_copy_name_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rsi");                                        // keep the byte count
     emitter.instruction("test r12, r12");                                       // empty names are never copied by extract
     emitter.instruction("jz __rt_extract_copy_name_zero");
-    emitter.instruction("mov rdi, r12");                                        // request len bytes from the heap
+    emitter.instruction("mov rax, r12");                                        // request len bytes from the heap
     emitter.instruction("call __rt_heap_alloc");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the destination pointer
     emitter.instruction("xor r8, r8");                                          // byte index
@@ -216,7 +216,7 @@ fn emit_prefix_name_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rsi");                                        // keep the prefix length
     emitter.instruction("mov r13, rdx");                                        // keep the name bytes
     emitter.instruction("mov r14, rcx");                                        // keep the name length
-    emitter.instruction("lea rdi, [r12 + r14 + 1]");                            // total = plen + nlen + 1 underscore
+    emitter.instruction("lea rax, [r12 + r14 + 1]");                            // total = plen + nlen + 1 underscore
     emitter.instruction("call __rt_heap_alloc");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the destination pointer
     emitter.instruction("xor r8, r8");                                          // prefix byte index

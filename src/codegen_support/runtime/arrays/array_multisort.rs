@@ -802,12 +802,12 @@ fn emit_ms_comparators_x86_64(emitter: &mut Emitter) {
         emitter.instruction("push rbp");                                            // preserve the caller's frame pointer
         emitter.instruction("mov rbp, rsp");                                        // establish a stable frame across the casts
         emitter.instruction("sub rsp, 32");                                         // reserve the parked double with call alignment
-        emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // dereference the left slot to its Mixed cell
+        emitter.instruction("mov rax, QWORD PTR [rdi]");                            // dereference the left slot to its Mixed cell in rax (cast input)
         emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // retain the right slot address across the first cast
         emitter.instruction("call __rt_mixed_cast_float");                          // xmm0 = zval_get_double(left)
         emitter.instruction("movsd QWORD PTR [rbp - 16], xmm0");                    // park the left double across the second cast
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right slot address
-        emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // dereference the right slot to its Mixed cell
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right slot address into rax
+        emitter.instruction("mov rax, QWORD PTR [rax]");                            // dereference the right slot to its Mixed cell in rax (cast input)
         emitter.instruction("call __rt_mixed_cast_float");                          // xmm0 = zval_get_double(right)
         emitter.instruction("movsd xmm1, QWORD PTR [rbp - 16]");                    // reload the left double
         emitter.instruction("ucomisd xmm1, xmm0");                                  // ZEND_THREEWAY_COMPARE(left, right)
@@ -842,7 +842,7 @@ fn emit_ms_comparators_x86_64(emitter: &mut Emitter) {
         emitter.instruction("push rbp");                                            // preserve the caller's frame pointer
         emitter.instruction("mov rbp, rsp");                                        // establish a stable frame across the casts
         emitter.instruction("sub rsp, 64");                                         // reserve both string pairs with call alignment
-        emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // dereference the left slot to its Mixed cell
+        emitter.instruction("mov rax, QWORD PTR [rdi]");                            // dereference the left slot to its Mixed cell in rax (cast input)
         emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // retain the right slot address across the left cast
         emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = left string, r11 = owned flag
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // park the left string pointer
@@ -853,8 +853,8 @@ fn emit_ms_comparators_x86_64(emitter: &mut Emitter) {
         emitter.instruction("call __rt_str_persist");                               // copy a borrowed result into an owned block (rax/rdx in place)
         emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // park the persisted left pointer
         emitter.label(&format!("__rt_ms_str_{stem}_left_owned"));
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right slot address
-        emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // dereference the right slot to its Mixed cell
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the right slot address into rax
+        emitter.instruction("mov rax, QWORD PTR [rax]");                            // dereference the right slot to its Mixed cell in rax (cast input)
         emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = right string, r11 = owned flag
         emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // park the right string pointer
         emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // park the right string length
@@ -870,9 +870,9 @@ fn emit_ms_comparators_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // rcx = right string length
         emitter.instruction("call __rt_strcmp");                                    // rax = binary-safe byte comparison
         emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // park the comparison across the releases
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the left string block
+        emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the left string block
         emitter.instruction("call __rt_heap_free");                                 // release the left owner (ignores non-blocks)
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the right string block
+        emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the right string block
         emitter.instruction("call __rt_heap_free");                                 // release the right owner (ignores non-blocks)
         emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the comparison result
         emitter.instruction("cmp rax, 0");                                          // normalize the byte difference to three-way

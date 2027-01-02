@@ -486,7 +486,7 @@ fn emit_extract_entry_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_extract_entry_store");
     emitter.instruction("mov rax, QWORD PTR [rbx + 48]");                       // pass the concrete value tag
     emitter.instruction("mov rdi, QWORD PTR [rbx + 56]");                       // pass the concrete low word
-    emitter.instruction("mov rdx, QWORD PTR [rbx + 64]");                       // pass the concrete high word
+    emitter.instruction("mov rsi, QWORD PTR [rbx + 64]");                       // pass the concrete high word (rsi per __rt_mixed_from_value)
     emitter.instruction("call __rt_mixed_from_value");                          // box the value (retains the payload)
     emitter.instruction("mov QWORD PTR [rbp - 112], rax");                      // keep the fresh cell
     emitter.instruction("mov rdi, r12");                                        // look the name up to pick insert vs update
@@ -516,11 +516,11 @@ fn emit_extract_entry_x86_64(emitter: &mut Emitter) {
 
     // -- return paths --
     emitter.label("__rt_extract_entry_free_return0");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // release the rejected name copy
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // release the rejected name copy
     emitter.instruction("call __rt_heap_free");
     emitter.instruction("jmp __rt_extract_entry_return0");
     emitter.label("__rt_extract_entry_free_return_neg1");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // release the rejected name copy
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // release the rejected name copy
     emitter.instruction("call __rt_heap_free");
     emitter.instruction("jmp __rt_extract_entry_return_neg1");
     emitter.label("__rt_extract_entry_return1");
@@ -557,7 +557,7 @@ fn emit_extract_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov eax, DWORD PTR [rbp - 104]");                      // reload the store-time lookup flags
     emitter.instruction(&format!("test eax, {FLAG_PRESENT}"));                  // an update kept the old name
     emitter.instruction("jz __rt_extract_entry_return1_nofree");                // an insert transferred the name to the scope
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // release the unused name copy
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // release the unused name copy
     emitter.instruction("call __rt_heap_free");
     emitter.label("__rt_extract_entry_return1_nofree");
     emitter.instruction("mov rax, 1");                                          // report one imported variable
