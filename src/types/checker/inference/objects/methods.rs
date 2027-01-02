@@ -939,6 +939,7 @@ impl Checker {
             .get(&impl_class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
             .unwrap_or_default();
+        let internal_class = self.is_compiler_provided_class(&impl_class_name);
         if let Some(class_info) = self.classes.get_mut(&impl_class_name) {
             if let Some(sig) = class_info.methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -993,7 +994,13 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        // Source methods share one container per name; see
+                        // `callables::keyed_method_tail`.
+                        *variadic_ty = if internal_class {
+                            PhpType::Iterable
+                        } else {
+                            crate::types::signatures::descriptor_variadic_container()
+                        };
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()
@@ -1713,6 +1720,7 @@ impl Checker {
             .get(class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, true))
             .unwrap_or_default();
+        let internal_class = self.is_compiler_provided_class(class_name);
         if let Some(class_info) = self.classes.get_mut(class_name) {
             if let Some(sig) = class_info.static_methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -1760,7 +1768,13 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        // Source methods share one container per name; see
+                        // `callables::keyed_method_tail`.
+                        *variadic_ty = if internal_class {
+                            PhpType::Iterable
+                        } else {
+                            crate::types::signatures::descriptor_variadic_container()
+                        };
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()

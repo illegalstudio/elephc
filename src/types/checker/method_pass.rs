@@ -249,6 +249,7 @@ impl Checker {
                             .and_then(|p| p.get(method.params.len()))
                             .map(|(_, t)| t.clone())
                             .unwrap_or(fallback_ty);
+                        let ty = self.method_collector_body_type(&class.name, &method_key, ty);
                         method_env.insert(variadic_name.clone(), ty);
                     }
                     if method_key == "__construct" {

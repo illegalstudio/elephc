@@ -47,7 +47,7 @@ function repeat(string $label, int $count): string {
 - Argument unpacking cannot follow a named argument: `foo(c: 9, ...$args)` is a compile-time error ("cannot use argument unpacking after named arguments"), matching PHP's fatal. The rule is syntactic, so it applies whatever the unpacked array contains — including a static string-keyed literal such as `foo(c: 9, ...["a" => 1])` — and on every call surface, including calls whose target is only known at run time. Back-to-back spreads (`foo(...$a, ...$b)`) and a string-keyed spread on its own (`foo(...["a" => 1])`) stay legal.
 - Associative-array unpacking maps string keys to named arguments (`foo(...["name" => "Ada"])`) and keeps numeric keys positional. Variable associative-array spreads can satisfy any parameter by string key, including parameters after explicit named arguments. Duplicate static string keys use PHP's last-wins behavior before argument planning.
 - A positional spread into a variadic function fills regular parameters first; only excess spread elements are collected into the variadic parameter. If a spread is too short to fill required parameters, the call fails instead of reading beyond the array payload.
-- User-defined variadic functions collect unknown named arguments into the variadic parameter using string keys
+- User-defined variadic functions, methods and constructors collect unknown named arguments into the variadic parameter using string keys
 - Built-in variadic functions reject unknown named arguments, matching PHP's internal-function behavior
 
 ## Recursion
@@ -1042,7 +1042,8 @@ called with `1` collects `1.0`, and an element PHP cannot convert throws a `Type
 check follows the `strict_types` mode of the file that declares the closure, not the caller's.
 
 Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
-collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
+collector. The collector of a closure or method then behaves as an ordinary PHP `array` in its
+body.
 
 ## Argument introspection
 

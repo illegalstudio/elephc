@@ -264,6 +264,9 @@ pub struct CheckResult {
     /// Closures whose body was checked with its variadic collector as an exact `array`, keyed by
     /// the closure expression's span. Lowering gives those bodies a boxed collector local.
     pub keyed_variadic_closures: HashSet<Span>,
+    /// The `(class, folded method name)` bodies checked with their variadic collector as an exact
+    /// `array`. Lowering gives those bodies a boxed collector local too.
+    pub exact_collector_methods: HashSet<(String, String)>,
     /// Native array_push property decisions, scoped to the body and original place span.
     pub array_push_property_plans: HashMap<(String, Span), ArrayPushPropertyPlan>,
     /// Checked member receiver types by body scope and source node; conflicting visits are None.
