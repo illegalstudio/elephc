@@ -344,7 +344,7 @@ fn test_error_array_values_wrong_args() {
 
 /// Accepting a `mixed` receiver (issue #630) must not open the door to a statically known
 /// non-array: a scalar, or a union with no array member, can never succeed and stays a compile
-/// error for `array_values()`, `array_flip()` and `in_array()`.
+/// error for `array_values()`, `array_flip()`, `in_array()` and `array_search()`.
 #[test]
 fn test_error_mixed_receiver_array_builtins_still_reject_non_arrays() {
     expect_error(
@@ -358,6 +358,14 @@ fn test_error_mixed_receiver_array_builtins_still_reject_non_arrays() {
     expect_error(
         "<?php in_array(1, 5);",
         "in_array() second argument must be array",
+    );
+    expect_error(
+        "<?php array_search(1, 5);",
+        "array_search() second argument must be array",
+    );
+    expect_error(
+        "<?php function pick(int|string $v): void { array_search(1, $v); } pick(1);",
+        "array_search() second argument must be array",
     );
     expect_error(
         "<?php function pick(int|string $v): void { array_values($v); } pick(1);",

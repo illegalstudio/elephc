@@ -1,6 +1,6 @@
 //! Purpose:
-//! Regression coverage for `array_values()`, `array_flip()`, `in_array()` and `array_slice()`
-//! over a receiver whose static type is `mixed` (issues #630 and #1348).
+//! Regression coverage for `array_values()`, `array_flip()`, `in_array()`, `array_search()`
+//! and `array_slice()` over a `mixed` receiver (issues #630, #1348 and #1471).
 //!
 //! Called from:
 //! - The native codegen suite's array module.
@@ -102,6 +102,37 @@ var_dump(in_array(2, json_decode("[1,2]")), in_array([4, 5], $json), in_array([5
     assert_eq!(
         out,
         "yyyyyynyy|yyyyn|ynnnynnyn|ynynn|ynyn|bool(true)\nbool(true)\nbool(false)\n"
+    );
+}
+
+/// A boxed haystack preserves the first matching key or `false`. A non-array throws even
+/// when the caller discards the result.
+#[test]
+fn test_array_search_on_mixed_haystack() {
+    let out = compile_and_run(
+        r#"<?php
+function search(mixed $haystack): void {
+    var_dump(array_search(1, $haystack), array_search(1, $haystack, true));
+}
+function lookup(array|false $haystack): void {
+    var_dump(array_search(1, $haystack, true));
+}
+function discard(mixed $haystack): void {
+    try {
+        array_search(1, $haystack);
+    } catch (TypeError $e) {
+        var_dump(str_starts_with($e->getMessage(), 'array_search(): Argument #2 ($haystack) must be of type array'));
+    }
+}
+search(["1", 1]);
+search(["key" => "1"]);
+lookup(["key" => 1]);
+discard(false);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(0)\nint(1)\nstring(3) \"key\"\nbool(false)\nstring(3) \"key\"\nbool(true)\n"
     );
 }
 

@@ -5,36 +5,46 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `check` validates the second argument is an array and returns a union of the
-//!   key type and Bool (false on not-found), or Int|Bool for indexed arrays.
+//! - A `mixed` haystack or a union with an array member is checked at run time.
+//!   The boxed scan raises a `TypeError` for a non-array payload.
 //! - The full PHP signature is `array_search(mixed $needle, array $haystack, bool $strict = false)`
 //!   (min=2, max=3) and is enforced verbatim: no `max_args` override narrows it. `strict`
 //!   works positionally and as a named argument, and is honoured by `lower_array_search`.
 //! - `strict` does not change the result type: PHP still returns the found key or `false`.
 
+use crate::builtins::semantics::{
+    runtime_fn_semantics, BuiltinEffects, BuiltinSemanticInput, BuiltinSemantics,
+};
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
+use crate::ir::{Effects, RuntimeFnId};
+use crate::types::checker::builtins::arrays::boxed_value_may_hold_array;
 use crate::types::PhpType;
 
 builtin! {
     contract: "array_search",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArraySearch,
-    ),
+    semantics: BuiltinSemantics {
+        effects: BuiltinEffects::Shared(effects),
+        ..runtime_fn_semantics(RuntimeFnId::ArraySearch)
+    },
 }
 
-/// Validates haystack is an array and returns the key-or-false union type.
-///
-/// The registry's `check_arity` handles arity enforcement (2 or 3 arguments) and infers every
-/// argument, including the optional `strict` flag, before this hook runs. For assoc arrays the
-/// return is `key_type | bool`; for indexed arrays it is `int | bool`.
+/// Keep the runtime haystack check even when the search result is unused.
+fn effects(input: &BuiltinSemanticInput<'_>) -> Effects {
+    let base = RuntimeFnId::ArraySearch.effects();
+    match input.arg_types.get(1) {
+        Some(ty) if !ty.is_php_array() && boxed_value_may_hold_array(ty) => base | Effects::MAY_THROW,
+        _ => base,
+    }
+}
+
+/// Checks that the haystack can be an array and returns its key type unioned with `false`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[0], cx.env)?;
     let arr_ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
-    // A declared `array` names either layout, decided at run time; the boxed scan reads both, and
-    // its key is an int or a string.
-    if arr_ty.is_php_array() {
+    // The boxed scan can return either integer or string keys.
+    if arr_ty.is_php_array() || boxed_value_may_hold_array(&arr_ty) {
         return Ok(cx.checker.normalize_union_type(vec![
             PhpType::Int,
             PhpType::Str,
