@@ -86,7 +86,7 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
 
     // -- validate capture shape: $this, optionally followed by called-class id --
     emitter.instruction("ldr x9, [x0, #40]");                                   // x9 = descriptor environment record pointer
-    emitter.instruction("cbz x9, __rt_closure_bind_unsupported");               // no captures means there is no $this to rebind
+    emitter.instruction("cbz x9, __rt_closure_bind_no_captures");               // no captures: binding only re-scopes the header
     emitter.instruction("ldr x10, [x9]");                                       // x10 = capture count
     emitter.instruction("str x10, [sp, #32]");                                  // preserve the validated descriptor size across helper calls
     emitter.instruction("cmp x10, #1");                                         // is this the ordinary $this-only shape?
@@ -196,6 +196,24 @@ pub(crate) fn emit_closure_bind(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // tear down the closure-bind frame
     emitter.instruction("ret");                                                 // return the rebound closure descriptor
 
+    // -- capture-less closure: copy the immutable header only, there is no $this to store --
+    emitter.label("__rt_closure_bind_no_captures");
+    emitter.instruction("mov x0, #64");                                         // header-only descriptor: eight words
+    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = fresh descriptor block
+    crate::codegen_support::callable_descriptor::emit_initialize_runtime_descriptor(emitter, "x0");
+    emitter.instruction("bl __rt_object_handle_acquire");                       // Closure::bind creates a NEW Closure in PHP, so it takes a new object handle
+    emitter.instruction("str x0, [sp, #16]");                                   // save the new descriptor pointer
+    emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = source descriptor
+    emitter.instruction("ldp x2, x3, [x1, #0]");                                // copy header words 0-1
+    emitter.instruction("stp x2, x3, [x0, #0]");
+    emitter.instruction("ldp x2, x3, [x1, #16]");                               // copy header words 2-3
+    emitter.instruction("stp x2, x3, [x0, #16]");
+    emitter.instruction("ldp x2, x3, [x1, #32]");                               // copy header words 4-5
+    emitter.instruction("stp x2, x3, [x0, #32]");
+    emitter.instruction("ldp x2, x3, [x1, #48]");                               // copy header words 6-7
+    emitter.instruction("stp x2, x3, [x0, #48]");
+    emitter.instruction("b __rt_closure_bind_return");                          // return the header-only copy
+
     // -- unsupported capture shape: fatal --
     emitter.label("__rt_closure_bind_unsupported");
     emitter.instruction("mov x0, #2");                                          // write the unsupported-bind fatal to stderr
@@ -256,7 +274,7 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
     // -- validate capture shape: $this, optionally followed by called-class id --
     emitter.instruction("mov r8, [rdi+40]");                                    // r8 = descriptor environment record pointer
     emitter.instruction("test r8, r8");                                         // are there any captures?
-    emitter.instruction("jz __rt_closure_bind_unsupported");                    // no captures means there is no $this to rebind
+    emitter.instruction("jz __rt_closure_bind_no_captures");                    // no captures: binding only re-scopes the header
     emitter.instruction("mov r9, [r8]");                                        // r9 = capture count
     emitter.instruction("mov [rsp+32], r9");                                    // preserve the validated descriptor size across helper calls
     emitter.instruction("cmp r9, 1");                                           // is this the ordinary $this-only shape?
@@ -358,6 +376,20 @@ fn emit_closure_bind_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // tear down the closure-bind frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the rebound closure descriptor
+
+    // -- capture-less closure: copy the immutable header only, there is no $this to store --
+    emitter.label("__rt_closure_bind_no_captures");
+    emitter.instruction("mov rax, 64");                                         // header-only descriptor: eight words
+    emitter.instruction("call __rt_heap_alloc");                                // rax = fresh descriptor block
+    crate::codegen_support::callable_descriptor::emit_initialize_runtime_descriptor(emitter, "rax");
+    emitter.instruction("call __rt_object_handle_acquire");                     // Closure::bind creates a NEW Closure in PHP, so it takes a new object handle
+    emitter.instruction("mov [rsp+16], rax");                                   // save the new descriptor pointer
+    emitter.instruction("mov rsi, [rsp+0]");                                    // rsi = source descriptor
+    emitter.instruction("mov rdi, rax");                                        // rdi = destination descriptor
+    emitter.instruction("mov rcx, 8");                                          // eight header words, no capture slots
+    emitter.instruction("cld");                                                 // copy forward
+    emitter.instruction("rep movsq");                                           // copy the descriptor header word by word
+    emitter.instruction("jmp __rt_closure_bind_return");                        // return the header-only copy
 
     // -- unsupported capture shape: fatal --
     emitter.label("__rt_closure_bind_unsupported");

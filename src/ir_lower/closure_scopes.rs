@@ -48,12 +48,19 @@ pub(super) fn specialize_module(module: &mut Module) {
         let Some(&capture_count) = capture_counts.get(&original.name) else { continue; };
         let Some(start) = original.params.len().checked_sub(capture_count) else { continue; };
         let captures = &original.params[start..];
-        let Some(this) = captures.first() else { continue; };
-        if this.name != "this" || this.by_ref || !(1..=2).contains(&capture_count)
-            || (capture_count == 2 && captures[1].name != crate::names::CALLED_CLASS_ID_LOCAL)
-        {
-            continue;
-        }
+        // A closure with no captures carries no `$this` to retarget, so any requested class
+        // scope can be applied by a plain lexical-class clone (php-src binds it the same way).
+        let this = if capture_count == 0 {
+            None
+        } else {
+            let Some(this) = captures.first() else { continue; };
+            if this.name != "this" || this.by_ref || !(1..=2).contains(&capture_count)
+                || (capture_count == 2 && captures[1].name != crate::names::CALLED_CLASS_ID_LOCAL)
+            {
+                continue;
+            }
+            Some(this)
+        };
         let mut family = vec![original.name.clone()];
         let mut variants = Vec::new();
         for (scope_index, &scope) in scopes.iter().enumerate() {
@@ -62,10 +69,12 @@ pub(super) fn specialize_module(module: &mut Module) {
                 .map(|(name, _)| name.clone()));
             if scope.is_some() && lexical_class.is_none() { continue; }
             // A raw object capture already compiled against another layout cannot be retargeted.
-            if this.php_type.codegen_repr() != PhpType::Mixed
-                && original.lexical_class != lexical_class
-            {
-                continue;
+            if let Some(this) = this {
+                if this.php_type.codegen_repr() != PhpType::Mixed
+                    && original.lexical_class != lexical_class
+                {
+                    continue;
+                }
             }
             let name = crate::names::internal_generated_function_name(
                 "closure_scope", &[index as u64, scope_index as u64],

@@ -10,6 +10,27 @@
 
 use crate::support::*;
 
+/// `Closure::bind()` / `bindTo()` with a null `$this` and a class scope binds the scope instead
+/// of throwing, for closures without any `$this` capture (#3152).
+#[test]
+fn test_scoped_bind_null_this_with_class_scope_binds_the_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public static function hello() { return "hello\n"; }
+}
+$bound = Closure::bind(function () { echo A::hello(); }, null, A::class);
+$bound();
+$c = (function () { echo "bindTo\n"; })->bindTo(null, "A");
+$c();
+echo Closure::bind(function () { return 1; }, null, A::class)(), "\n";
+$again = Closure::bind($bound, null, A::class);
+$again();
+"#,
+    );
+    assert_eq!(out, "hello\nbindTo\n1\nhello\n");
+}
+
 /// A callable argument lease transfers on identity returns and retires for a fresh binding.
 #[test]
 fn test_dynamic_scoped_bind_conditional_identity_argument_owners() {
