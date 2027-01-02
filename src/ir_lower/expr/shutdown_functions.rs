@@ -221,7 +221,10 @@ fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, functio
     });
     ctx.builder.position_at_end(invalid);
     let prefix = format!("{function}(): Argument #1 ($callback) must be a valid callback, ");
-    let message = e_concat(e_str(&prefix), invalid_callback_reason(&value));
+    let message = e_concat(
+        e_str(&prefix),
+        invalid_callback_reason(&value, callback_call_site_scope(ctx)),
+    );
     let error = lower_expr(ctx, &Expr::new(ExprKind::NewObject {
         class_name: Name::unqualified("TypeError"),
         args: vec![message],
@@ -230,15 +233,33 @@ fn require_valid_callback(ctx: &mut LoweringContext<'_, '_>, name: &str, functio
     ctx.builder.position_at_end(valid);
 }
 
+/// The class scope a callback is registered from, as `(class, parent)`; `None` in the global
+/// scope. `self`/`static` resolve to the class, `parent` to its parent, at the call site.
+pub(super) fn callback_call_site_scope<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let class = ctx.current_class.as_deref()?;
+    let parent = ctx
+        .classes
+        .get(class)
+        .and_then(|info| info.parent.as_deref());
+    Some((class, parent))
+}
+
 /// Builds the reason `zend_is_callable_error()` gives for a value that is not callable, in
 /// php-src's order: the string forms, then the array shape, the class and the method.
 ///
-/// A method that exists but that the registering scope cannot call (private, protected, or an
-/// instance method named statically) reports `class C does not have a method "m"`: telling it
-/// apart needs method metadata a running program does not keep.
-pub(super) fn invalid_callback_reason(value: &Expr) -> Expr {
+/// `scope` is the registering call site's class scope. php-src resolves `self`/`static`/`parent`
+/// against it (and reports the words themselves when no class scope is active), and a method
+/// that exists but that the scope cannot call reports `non-static method C::m() cannot be
+/// called statically`, `cannot access private method C::m()` or `cannot access protected
+/// method C::m()` instead of the generic `class C does not have a method "m"`. The
+/// `__elephc_callback_method_visibility` probes answer that from the program's `_cbmvis_*`
+/// tables, because `method_exists()` and reflection need compile-time literals elephc cannot
+/// supply for a run-time callback value.
+pub(super) fn invalid_callback_reason(value: &Expr, scope: Option<(&str, Option<&str>)>) -> Expr {
     use crate::synthetic_class::{
-        e_binop, e_bool, e_call, e_concat_all, e_index, e_int, e_not, e_str, e_ternary,
+        e_binop, e_bool, e_call, e_concat_all, e_index, e_int, e_not, e_null, e_str, e_ternary,
     };
     let call = |name: &str, args: Vec<Expr>| e_call(name, args);
     let member = |index: i64| e_index(value.clone(), e_int(index));
@@ -247,16 +268,100 @@ pub(super) fn invalid_callback_reason(value: &Expr) -> Expr {
         call("explode", vec![e_str("::"), value.clone(), e_int(2)]),
         e_int(index),
     );
-    let class_exists = |class: Expr| call("is_a", vec![class.clone(), class, e_bool(true)]);
+    let (scope_class, scope_parent) = match scope {
+        Some((class, parent)) => (e_str(class), parent.map(e_str).unwrap_or_else(e_null)),
+        None => (e_null(), e_null()),
+    };
+    // The probes take the scope as a string; the empty string means the global scope.
+    let scope_str = e_ternary(
+        call("is_string", vec![scope_class.clone()]),
+        scope_class.clone(),
+        e_str(""),
+    );
     let missing_method = |class: Expr, method: Expr| e_concat_all(vec![
         e_str("class "), class, e_str(" does not have a method \""), method, e_str("\""),
     ]);
     let missing_class = |class: Expr| e_concat_all(vec![e_str("class \""), class, e_str("\" not found")]);
-    let named_class = |class: Expr, method: Expr| e_ternary(
-        class_exists(class.clone()),
-        missing_method(class.clone(), method),
-        missing_class(class),
+    let static_named = |class: Expr, method: Expr| e_concat_all(vec![
+        e_str("non-static method "), class, e_str("::"), method, e_str("() cannot be called statically"),
+    ]);
+    let private_named = |class: Expr, method: Expr| e_concat_all(vec![
+        e_str("cannot access private method "), class, e_str("::"), method, e_str("()"),
+    ]);
+    let protected_named = |class: Expr, method: Expr| e_concat_all(vec![
+        e_str("cannot access protected method "), class, e_str("::"), method, e_str("()"),
+    ]);
+    // Turns a probe result code into the matching php-src message; 0 cannot reach here, because
+    // `is_callable()` already accepted the callback, so it falls back to the generic reason.
+    let code_reason = |code: Expr, class: Expr, method: Expr| e_ternary(
+        e_binop(code.clone(), BinOp::StrictEq, e_int(-1)),
+        missing_method(class.clone(), method.clone()),
+        e_ternary(
+            e_binop(code.clone(), BinOp::StrictEq, e_int(3)),
+            static_named(class.clone(), method.clone()),
+            e_ternary(
+                e_binop(code.clone(), BinOp::StrictEq, e_int(4)),
+                private_named(class.clone(), method.clone()),
+                e_ternary(
+                    e_binop(code, BinOp::StrictEq, e_int(5)),
+                    protected_named(class.clone(), method.clone()),
+                    missing_method(class, method),
+                ),
+            ),
+        ),
     );
+    // A class-string target (`"C::m"` or `["C", "m"`): php-src resolves the scope words first,
+    // then the class, then asks the visibility probe for the reason.
+    let named_class = |class: Expr, method: Expr| {
+        let lc = call("strtolower", vec![class.clone()]);
+        let is_self = e_binop(lc.clone(), BinOp::StrictEq, e_str("self"));
+        let is_static = e_binop(lc.clone(), BinOp::StrictEq, e_str("static"));
+        let is_parent = e_binop(lc.clone(), BinOp::StrictEq, e_str("parent"));
+        let is_word = e_binop(e_binop(is_self, BinOp::Or, is_static), BinOp::Or, is_parent.clone());
+        let no_scope = e_not(call("is_string", vec![scope_class.clone()]));
+        let has_parent = call("is_string", vec![scope_parent.clone()]);
+        let no_scope_reason = e_concat_all(vec![
+            e_str("cannot access \""), lc, e_str("\" when no class scope is active"),
+        ]);
+        let no_parent_reason =
+            e_str("cannot access \"parent\" when current class scope has no parent");
+        let resolved = e_ternary(
+            is_word.clone(),
+            e_ternary(
+                is_parent.clone(),
+                e_ternary(has_parent.clone(), scope_parent.clone(), class.clone()),
+                e_ternary(no_scope.clone(), class.clone(), scope_class.clone()),
+            ),
+            class.clone(),
+        );
+        let code = call(
+            "__elephc_callback_method_visibility",
+            vec![resolved.clone(), method.clone(), scope_str.clone()],
+        );
+        e_ternary(
+            e_binop(is_word.clone(), BinOp::And, no_scope),
+            no_scope_reason,
+            e_ternary(
+                e_binop(e_binop(is_word, BinOp::And, is_parent), BinOp::And, e_not(has_parent)),
+                no_parent_reason,
+                e_ternary(
+                    e_not(call("is_a", vec![resolved.clone(), resolved.clone(), e_bool(true)])),
+                    missing_class(resolved.clone()),
+                    code_reason(code, resolved, method),
+                ),
+            ),
+        )
+    };
+    // An object target (`[$obj, "m"]`): the object's class is the target; the static check does
+    // not apply, so the object probe skips it.
+    let object_class = |object: Expr, method: Expr| {
+        let class = call("get_class", vec![object]);
+        let code = call(
+            "__elephc_callback_object_method_visibility",
+            vec![class.clone(), method.clone(), scope_str.clone()],
+        );
+        code_reason(code, class, method)
+    };
     let string_reason = e_ternary(
         call("str_contains", vec![value.clone(), e_str("::")]),
         named_class(part(0), part(1)),
@@ -286,7 +391,7 @@ pub(super) fn invalid_callback_reason(value: &Expr) -> Expr {
                     e_str("second array member is not a valid method"),
                     e_ternary(
                         call("is_object", vec![member(0)]),
-                        missing_method(call("get_class", vec![member(0)]), member(1)),
+                        object_class(member(0), member(1)),
                         named_class(member(0), member(1)),
                     ),
                 ),
