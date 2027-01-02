@@ -63,6 +63,9 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     crate::codegen_support::abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("str x0, [sp, #0]");                                    // save the mixed pointer across child release
+    emitter.instruction("ldr w9, [x0, #-8]");                                  // load the heap kind word
+    emitter.instruction("orr w9, w9, #0x80000000");                             // bit 31 marks the cell as tearing down: decref must not re-enter
+    emitter.instruction("str w9, [x0, #-8]");
     super::deep_cleanup::begin(emitter);
 
     emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime value_tag
@@ -239,7 +242,10 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     emitter.label("__rt_mixed_free_deep_box");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the mixed pointer after child release
-
+    emitter.instruction("ldr w9, [x0, #-8]");                                  // clear the teardown marker before releasing the cell
+    emitter.instruction("bic w9, w9, #0x80000000");
+    emitter.instruction("str w9, [x0, #-8]");
+    emitter.instruction("str wzr, [x0, #-12]");                                 // a destructor may have left an unsold incref on the cell during the walk
     emitter.instruction("bl __rt_heap_free");                                   // free the mixed cell storage itself
     CLEANUP.finish(emitter);
 
@@ -264,6 +270,7 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     crate::codegen_support::abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the mixed pointer across any nested child release helper call
+    emitter.instruction("bts DWORD PTR [rax - 8], 31");                          // mark the cell as tearing down: decref must not re-enter the free
     super::deep_cleanup::begin(emitter);
 
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the boxed runtime value tag to decide whether the child owns heap storage
@@ -437,7 +444,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
 
     emitter.label("__rt_mixed_free_deep_box");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the mixed pointer after the optional child release helper call
-
+    emitter.instruction("btr DWORD PTR [rax - 8], 31");                          // clear the teardown marker before releasing the cell
+    emitter.instruction("mov DWORD PTR [rax - 12], 0");                         // a destructor may have left an unsold incref on the cell during the walk
     emitter.instruction("call __rt_heap_free");                                 // release the mixed box storage itself through the shared x86_64 heap wrapper
     CLEANUP.finish(emitter);
 

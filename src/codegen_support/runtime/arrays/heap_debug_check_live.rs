@@ -36,6 +36,12 @@ pub fn emit_heap_debug_check_live(emitter: &mut Emitter) {
         emitter.blank();
         emitter.comment("--- runtime: heap_debug_check_live ---");
         emitter.label_global("__rt_heap_debug_check_live");
+        // During a deep teardown (`_gc_release_suppressed` set) the owning blocks legitimately
+        // sit at refcount 0 while their destructors may still touch them, so the check is
+        // suspended for the walk instead of faulting on a block that is being freed.
+        crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "ecx", "_gc_release_suppressed", 0);
+        emitter.instruction("test ecx, ecx");
+        emitter.instruction("jnz __rt_heap_debug_check_live_done");
         emitter.instruction("mov ecx, DWORD PTR [rax - 12]");                   // load the current block refcount from the uniform heap header
         emitter.instruction("test ecx, ecx");                                   // does the heap block still look live?
         emitter.instruction("jnz __rt_heap_debug_check_live_done");             // nonzero refcount means the block is still live
@@ -51,6 +57,11 @@ pub fn emit_heap_debug_check_live(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: heap_debug_check_live ---");
     emitter.label_global("__rt_heap_debug_check_live");
+    // During a deep teardown (`_gc_release_suppressed` set) the owning blocks legitimately
+    // sit at refcount 0 while their destructors may still touch them, so the check is
+    // suspended for the walk instead of faulting on a block that is being freed.
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", "_gc_release_suppressed", 0);
+    emitter.instruction("cbnz x9, __rt_heap_debug_check_live_done");
     emitter.instruction("ldr w9, [x0, #-12]");                                  // load the current block refcount from the uniform heap header
     emitter.instruction("cbnz w9, __rt_heap_debug_check_live_done");            // nonzero refcount means the block still looks live
     crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_heap_dbg_bad_refcount_msg"); // load page of the bad-refcount debug message

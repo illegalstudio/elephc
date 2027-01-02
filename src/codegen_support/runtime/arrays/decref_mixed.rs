@@ -64,6 +64,9 @@ pub fn emit_decref_mixed(emitter: &mut Emitter) {
     emitter.instruction("b __rt_decref_mixed_skip");                            // non-zero refcount stays alive until an explicit GC safe point
 
     emitter.label("__rt_decref_mixed_free");
+    emitter.instruction("ldr w9, [x0, #-8]");                                  // heap kind word: bit 31 marks an in-progress teardown
+    emitter.instruction("tst w9, #0x80000000");
+    emitter.instruction("b.ne __rt_decref_mixed_skip");                         // a cell already being torn down must not be freed twice
     emitter.instruction("b __rt_mixed_free_deep");                              // tail-call to deep free the mixed cell and its boxed child
 
     emitter.label("__rt_decref_mixed_skip");
@@ -114,5 +117,7 @@ fn emit_decref_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // nothing else needs to happen for non-zero refcounts or foreign pointers
 
     emitter.label("__rt_decref_mixed_free");
+    emitter.instruction("bt DWORD PTR [rax - 8], 31");                          // kind-word bit 31 marks an in-progress teardown
+    emitter.instruction("jc __rt_decref_mixed_skip");                          // a box already being torn down must not be freed twice
     emitter.instruction("jmp __rt_mixed_free_deep");                            // tail-call to deep free the mixed box once the last owner is gone
 }
